@@ -898,7 +898,7 @@ function AlignmentPhraseRow({
       )}
       {/* OR-01 / 0076：稳定 reason_codes，给人看清为何未物化 */}
       {(item.reason_codes?.length ?? 0) > 0 && (
-        <div className="mt-1 text-small text-amber-800 dark:text-amber-200">
+        <div className="mt-1 text-small text-warn">
           <span className="font-medium">{S.review.alignmentValidation}</span>
           {validationDecisionLabel(item.validation_decision, lang) && (
             <span>
@@ -906,10 +906,10 @@ function AlignmentPhraseRow({
               {validationDecisionLabel(item.validation_decision, lang)}
             </span>
           )}
-          <ul className="mt-0.5 list-disc pl-4">
+          <ul className="mt-1 list-disc pl-4">
             {item.reason_codes!.map((code) => (
               <li key={code}>
-                <code className="text-xs">{code}</code>
+                <code className="text-fine">{code}</code>
                 {" — "}
                 {reasonCodeLabel(code, lang)}
               </li>
