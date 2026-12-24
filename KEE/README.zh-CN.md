@@ -8,7 +8,7 @@
 
 <div align="center">
 
-[世界观](#项目的世界观) · [快速开始](#快速开始) · [功能](#功能) · [路线图](#路线图)
+[世界观](#项目的世界观) · [快速开始](#快速开始) · [多租户使用手册](docs/tenants.md) · [功能](#功能) · [路线图](#路线图)
 
 [![Stars](https://img.shields.io/github/stars/deeplethe/utopia?style=flat-square&label=STARS&labelColor=161B22&color=FFC220&logo=github&logoColor=FFFFFF)](https://github.com/deeplethe/utopia/stargazers)
 [![License](https://img.shields.io/badge/LICENSE-APACHE%202.0-3FB950?style=flat-square&labelColor=161B22)](LICENSE)
