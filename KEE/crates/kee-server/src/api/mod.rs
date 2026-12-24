@@ -283,6 +283,10 @@ pub fn router(state: AppState, cfg: &AppConfig) -> Router {
                 .post(documents_routes::upload)
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
+        .route(
+            "/kbs/{id}/documents/access",
+            get(documents_routes::document_access),
+        )
         // 一键重试：抽取失败往往是成批的（模型端点断了一阵，那段时间进来的全挂）
         .route(
             "/kbs/{id}/documents/retry-failed",
