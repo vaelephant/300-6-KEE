@@ -39,6 +39,7 @@ fn application(headers: &HeaderMap) -> ApiResult<String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
+    entitlement:Option<super::resources::Entitlement>,
     name: String,
 }
 
@@ -211,6 +212,7 @@ pub async fn create(
     .bind(t.service_id)
     .execute(&mut *tx)
     .await?;
+    if let Some(grant)=body.entitlement { super::resources::sync(&mut tx,t.org_id,grant).await?; }
     let result = t.issue(&mut tx, "write").await?;
     tx.commit().await?;
     Ok(Json(result))
@@ -219,6 +221,7 @@ pub async fn create(
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Subscribe { entitlement:super::resources::Entitlement },
     Suspend,
     Resume,
     Rename { name: String },
@@ -235,6 +238,10 @@ pub async fn update(
     let mut tx = state.pool.begin().await?;
     let mut t = locked(&mut tx, &app, id).await?.ok_or(AppError::NotFound)?;
     let event = match action {
+        Action::Subscribe {entitlement} => {
+            super::resources::sync(&mut tx,t.org_id,entitlement).await?;
+            "tenant.subscribed"
+        }
         Action::Rotate { scope } => {
             if t.suspended {
                 return Err(AppError::Forbidden.into());

@@ -434,8 +434,17 @@ impl SseBuffer {
     }
 }
 
+pub type UsageSink = std::sync::Arc<dyn Fn(String,Option<Usage>)->std::pin::Pin<Box<dyn std::future::Future<Output=()>+Send>>+Send+Sync>;
+
+fn usage_of(v:&serde_json::Value)->Option<Usage>{
+    let u=&v["usage"];
+    Some(Usage{prompt_tokens:u["prompt_tokens"].as_u64().or_else(||u["input_tokens"].as_u64())?,
+        completion_tokens:u["completion_tokens"].as_u64().or_else(||u["output_tokens"].as_u64()).unwrap_or(0)})
+}
+
 #[derive(Clone)]
 pub struct LlmClient {
+    usage_sink: Option<UsageSink>,
     http: reqwest::Client,
     base_url: String,
     api_key: Option<String>,
@@ -542,6 +551,14 @@ fn repeats_at_tail(text: &[u8]) -> bool {
 }
 
 impl LlmClient {
+    pub fn metered(mut self,sink:UsageSink)->Self{
+        self.usage_sink=Some(sink);
+        self
+    }
+    async fn record_usage(&self,usage:Option<Usage>){
+        if let Some(sink)=&self.usage_sink {sink(self.model.clone(),usage).await;}
+    }
+
     pub fn new(base_url: &str, api_key: Option<&str>, model: &str) -> Self {
         Self::with_timeouts(base_url, api_key, model, CONNECT_TIMEOUT, READ_TIMEOUT)
     }
@@ -571,6 +588,7 @@ impl LlmClient {
         read: Duration,
     ) -> Self {
         Self {
+            usage_sink:None,
             http: reqwest::Client::builder()
                 .connect_timeout(connect)
                 .read_timeout(read)
@@ -670,6 +688,7 @@ impl LlmClient {
             return Err(failure("LLM", status, retry_after, &parsed, &raw));
         };
         let body: serde_json::Value = resp.json().await.map_err(Unreachable)?;
+        self.record_usage(usage_of(&body)).await;
         log_usage(&self.model, &call_label(messages), &body);
         body["choices"][0]["message"]["content"]
             .as_str()
@@ -829,6 +848,7 @@ impl LlmClient {
         if !saw_frame {
             anyhow::bail!("LLM stream carried no frames");
         }
+        self.record_usage(usage).await;
         if let Some(u) = usage {
             tracing::info!(
                 model = %self.model,
@@ -926,6 +946,7 @@ impl LlmClient {
             "messages": messages,
             "stream": stream,
         }));
+        if stream && self.usage_sink.is_some() {body["stream_options"]=json!({"include_usage":true});}
         if let Some(tools) = tools {
             body["tools"] = tools.clone();
             if let Some(choice) = tool_choice {
@@ -1010,6 +1031,7 @@ impl LlmClient {
     ) -> anyhow::Result<AssistantTurn> {
         let resp = self.post_tools(messages, tools, tool_choice, false).await?;
         let body: serde_json::Value = resp.json().await.map_err(Unreachable)?;
+        self.record_usage(usage_of(&body)).await;
         let msg = &body["choices"][0]["message"];
         if msg.is_null() {
             anyhow::bail!("Unexpected LLM response shape: {body}");
@@ -1067,8 +1089,10 @@ impl LlmClient {
     ) -> anyhow::Result<impl Stream<Item = anyhow::Result<ToolStreamItem>> + Send + use<>> {
         let resp = self.post_tools(messages, tools, tool_choice, true).await?;
 
+        let meter=self.clone();
         let mut bytes = resp.bytes_stream();
         let stream = async_stream::try_stream! {
+            let mut measured=None;
             let mut buf = SseBuffer::default();
             let mut content = String::new();
             let mut reasoning_content: Option<String> = None;
@@ -1091,6 +1115,7 @@ impl LlmClient {
                         let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else {
                             continue;
                         };
+                        measured=usage_of(&v).or(measured);
                         if let Some(reason) = v["choices"][0]["finish_reason"].as_str() {
                             finish_reason = Some(reason.to_string());
                             done = true;
@@ -1134,6 +1159,7 @@ impl LlmClient {
                     }
                 }
             }
+            meter.record_usage(measured).await;
             // HTTP 正常结束也可能只送到半个模型回合，不能把没收完的工具调用
             // 当作完整回合交给 agent。
             if !done {
@@ -1166,7 +1192,7 @@ impl LlmClient {
         let resp =
             self.request("/chat/completions")
                 .json(&self.with_effort(
-                    json!({ "model": self.model, "messages": messages, "stream": true }),
+                    json!({ "model": self.model, "messages": messages, "stream": true,"stream_options":{"include_usage":true} }),
                 ))
                 .send()
                 .await
@@ -1177,8 +1203,10 @@ impl LlmClient {
             return Err(response_failure("LLM", status, retry_after, resp).await?);
         }
 
+        let meter=self.clone();
         let mut bytes = resp.bytes_stream();
         let stream = async_stream::try_stream! {
+            let mut measured=None;
             let mut buf = SseBuffer::default();
             let mut ended = false;
             let mut got = 0;
@@ -1193,9 +1221,11 @@ impl LlmClient {
                             continue;
                         };
                         if data == "[DONE]" {
+                            meter.record_usage(measured).await;
                             return;
                         }
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+                            measured=usage_of(&v).or(measured);
                             if v["choices"][0]["finish_reason"].is_string() {
                                 ended = true;
                             }
@@ -1209,6 +1239,7 @@ impl LlmClient {
                     }
                 }
             }
+            meter.record_usage(measured).await;
             if !ended {
                 Err(Interrupted { got })?;
             }
@@ -1230,6 +1261,7 @@ impl LlmClient {
             return Err(response_failure("Embedding", status, retry_after, resp).await?);
         }
         let body: serde_json::Value = resp.json().await.map_err(Unreachable)?;
+        self.record_usage(usage_of(&body)).await;
         let data = body["data"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("Unexpected embedding response shape"))?;

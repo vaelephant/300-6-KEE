@@ -29,6 +29,7 @@ mod sources_routes;
 #[cfg(test)]
 mod static_files_tests;
 mod tenant_routes;
+mod resources;
 mod token_routes;
 mod tools;
 mod tools_graph;
@@ -198,6 +199,10 @@ pub fn router(state: AppState, cfg: &AppConfig) -> Router {
             "/admin/deployment",
             get(admin_routes::get_deployment).put(admin_routes::put_deployment),
         )
+        .route("/admin/resource-plans",get(resources::plans))
+        .route("/admin/resource-plans/{code}",put(resources::save))
+        .route("/admin/tenants/{id}/resources",get(resources::detail).put(resources::assign))
+        .route("/kbs/{id}/resources",get(resources::summary))
         .route("/admin/tenants", get(admin_routes::tenants))
         .route("/admin/tenants/{id}", patch(admin_routes::set_tenant_state))
         .route("/admin/users", post(admin_routes::create_user))
@@ -663,7 +668,7 @@ pub fn router(state: AppState, cfg: &AppConfig) -> Router {
     通用 HTTP 客户端看到 200 当成功，解析器看到的是一张网页。
     给嵌套的 API 路由自己一个兜底，形状与其余错误一致（error.rs 里
     `NotFound` 就映射成 404）。 */
-    let api = api.fallback(|| async { ApiErr(AppError::NotFound) });
+    let api = api.route_layer(axum::middleware::from_fn(crate::meter::capture)).fallback(|| async { ApiErr(AppError::NotFound) });
     let mut app = Router::new()
         .nest("/api/v1", api)
         /* 版本号写错、或者干脆忘了写的请求（`/api/kbs`、`/api/v2/...`）落不进上面

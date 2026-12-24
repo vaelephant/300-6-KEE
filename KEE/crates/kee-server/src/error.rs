@@ -33,6 +33,14 @@ impl IntoResponse for ApiErr {
             AppError::NotFound => (StatusCode::NOT_FOUND, self.0.to_string()),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, self.0.to_string()),
             AppError::Forbidden => (StatusCode::FORBIDDEN, self.0.to_string()),
+            AppError::CodedForbidden { code: "quota_exceeded", message } => {
+                code=Some("quota_exceeded");
+                (StatusCode::TOO_MANY_REQUESTS,message.clone())
+            }
+            AppError::Db(sqlx::Error::Database(e)) if e.code().as_deref()==Some("P3201") => {
+                code=Some("quota_exceeded");
+                (StatusCode::CONFLICT,e.message().to_string())
+            }
             AppError::CodedForbidden { code: c, message } => {
                 code = Some(c);
                 (StatusCode::FORBIDDEN, message.clone())

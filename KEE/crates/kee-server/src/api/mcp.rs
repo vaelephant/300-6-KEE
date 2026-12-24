@@ -175,6 +175,7 @@ pub async fn handle(
     Json(req): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let (user, auth, kb, can_write) = authorize(&state, &headers, kb_id).await?;
+    crate::meter::enter(&state.pool,user.org_id).await?;
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(json!({}));

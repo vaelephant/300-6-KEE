@@ -19,7 +19,8 @@ pub fn chat_client(s: &LlmSettings) -> Option<LlmClient> {
             s.chat_api_key.as_deref(),
             s.chat_model.as_deref()?,
         )
-        .with_reasoning_effort(s.chat_reasoning_effort.clone()),
+        .with_reasoning_effort(s.chat_reasoning_effort.clone())
+        .metered(crate::meter::model_sink(s.workspace_id)),
     )
 }
 
@@ -38,7 +39,8 @@ pub fn chat_probe_client(s: &LlmSettings) -> Option<LlmClient> {
             std::time::Duration::from_secs(10),
             std::time::Duration::from_secs(30),
         )
-        .with_reasoning_effort(s.chat_reasoning_effort.clone()),
+        .with_reasoning_effort(s.chat_reasoning_effort.clone())
+        .metered(crate::meter::model_sink(s.workspace_id)),
     )
 }
 
@@ -97,7 +99,7 @@ pub fn embed_client(s: &LlmSettings) -> Option<LlmClient> {
         s.embed_base_url.as_deref()?,
         s.embed_api_key.as_deref(),
         s.embed_model.as_deref()?,
-    ))
+    ).metered(crate::meter::model_sink(s.workspace_id)))
 }
 
 /// 按模型的信号量注册表：每个模型一把，限额变了就地调整（#1302）。

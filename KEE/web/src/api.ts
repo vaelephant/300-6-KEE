@@ -1694,7 +1694,23 @@ export type AlertGroup = {
   }[];
 };
 
+export type ResourcePlan = {
+  code:string; name:string; revision:number; history:boolean;
+  storage_bytes:number|null; documents:number|null; bases:number|null; file_bytes:number|null;
+  searches:number|null; concurrency:number|null;
+};
+type UsageDay = {calls:number; failed:number; searches:number; input_tokens:number; output_tokens:number; model_calls:number; unknown_calls:number};
+export type ResourceSnapshot = {
+  plan:ResourcePlan & {manual:boolean}; month:string; usage:UsageDay;
+  space:{storage_bytes:number;trash_bytes:number;documents:number;bases:number};
+  daily:(UsageDay & {day:string})[];
+  events?:{id:string;occurred_at:string;label:string;status:number;kind:string;input_tokens:number;output_tokens:number;usage_known:boolean}[];
+};
 export const api = {
+  resourcePlans: () => request<ResourcePlan[]>("/api/v1/admin/resource-plans"),
+  savePlan: (p:ResourcePlan) => request<ResourcePlan>("/api/v1/admin/resource-plans/"+p.code,{method:"PUT",body:JSON.stringify({...p,code:undefined})}),
+  tenantResources:(id:string)=>request<ResourceSnapshot>("/api/v1/admin/tenants/"+id+"/resources"),
+  assignPlan:(id:string,plan:string|null)=>request("/api/v1/admin/tenants/"+id+"/resources",{method:"PUT",body:JSON.stringify({plan})}),
   health: () =>
     request<{ status: string; name: string; version: string }>(
       "/api/v1/health",

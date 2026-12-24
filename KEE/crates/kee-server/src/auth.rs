@@ -168,6 +168,7 @@ impl FromRequestParts<AppState> for AuthUser {
         let user = kee_store::accounts::find_user_by_id(&state.pool, user_id)
             .await?
             .ok_or(AppError::Unauthorized)?;
+        crate::meter::enter(&state.pool,user.org_id).await?;
         Ok(AuthUser(user))
     }
 }
@@ -209,6 +210,7 @@ impl FromRequestParts<AppState> for SessionOrToken {
         let user = kee_store::accounts::find_user_by_id(&state.pool, user_id)
             .await?
             .ok_or(AppError::Unauthorized)?;
+        crate::meter::enter(&state.pool,user.org_id).await?;
         Ok(Self { user, pat })
     }
 }

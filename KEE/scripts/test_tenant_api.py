@@ -88,6 +88,56 @@ class TenantAPI(unittest.TestCase):
         readonly = auth(rotated.json()["pat"])
         self.assertFalse(api.get(access, headers=readonly).json()["can_write"])
         self.assertEqual(api.post(docs, files={"file":("a.txt",b"test")}, headers=readonly).status_code, 403)
+        # Independent resource plan with deliberately tiny caps.
+        plan = dict(name="test plan", storage_bytes=12, documents=2, bases=1, file_bytes=9,
+                    searches=1, concurrency=5, history=True, revision=0)
+        plans = "/admin/resource-plans/test"
+        self.assertEqual(api.put(plans, headers=member, json=plan).status_code, 403)
+        saved = api.put(plans, headers=admin, json=plan)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(api.put(plans, headers=admin, json=plan).status_code, 409)
+        url = "/admin/tenants/" + b["tenant_id"] + "/resources"
+        api.put(url, headers=admin, json={"plan":"test"}).raise_for_status()
+        token = auth(b["pat"])
+        base = "/kbs/" + b["kb_id"]
+        def put_file(body):
+            return api.post(base+"/documents", headers=token, files={"file":("case.txt", body)})
+        def snapshot():
+            res = api.get(url, headers=admin)
+            self.assertEqual(res.status_code, 200, res.text)
+            return res.json()
+        self.assertEqual(put_file(b"1234567890").json()["error"], "quota_file")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            uploads = list(pool.map(put_file, [b"abcdefg",b"1234567"]))
+        self.assertEqual(sum(r.is_success for r in uploads),1, [r.text for r in uploads])
+        self.assertEqual(next(r for r in uploads if not r.is_success).json()["error"], "quota_storage")
+        self.assertEqual(snapshot()["space"]["storage_bytes"],7)
+        self.assertTrue(put_file(b"abcd").is_success)
+        self.assertEqual(put_file(b"x").json()["error"], "quota_documents")
+        doc_id = next(r for r in uploads if r.is_success).json()["created"][0]["id"]
+        api.delete("/documents/"+doc_id,headers=token).raise_for_status()
+        self.assertEqual(snapshot()["space"]["trash_bytes"],7)
+        def search(_):
+            return api.post(base+"/search",headers=token,json={"q":"example"})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            calls = list(pool.map(search,range(2)))
+        self.assertEqual(sorted(r.status_code for r in calls),[200,429],[r.text for r in calls])
+        data = snapshot()
+        self.assertEqual(data["usage"]["searches"],1)
+        self.assertEqual(data["usage"]["searches"],sum(d["searches"] for d in data["daily"]))
+        self.assertGreater(data["usage"]["calls"],0)
+        self.assertGreater(data["usage"]["failed"],0)
+        subscribe = {"action":"subscribe","entitlement":{"plan":"pro","version":4,"expires_at":None}}
+        api.patch(path,headers=headers("other"),json=subscribe).raise_for_status()
+        self.assertEqual(snapshot()["plan"]["code"],"test")
+        api.put(url,headers=admin,json={"plan":None}).raise_for_status()
+        self.assertEqual(snapshot()["plan"]["code"],"pro")
+        subscribe["entitlement"].update(version=5, expires_at="2020-01-01T00:00:00Z")
+        api.patch(path,headers=headers("other"),json=subscribe).raise_for_status()
+        self.assertEqual(snapshot()["plan"]["code"],"basic")
+        subscribe["entitlement"]["version"]=3
+        self.assertEqual(api.patch(path,headers=headers("other"),json=subscribe).status_code,409)
+        self.assertEqual(snapshot()["space"]["documents"],2)
         tenants = api.get("/admin/tenants", headers=admin).json()["items"]
         self.assertEqual(len(tenants), 4)
         self.assertFalse(any("pat" in t for t in tenants))

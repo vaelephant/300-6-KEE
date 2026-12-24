@@ -1008,18 +1008,16 @@ mod tests {
 
 /// Push credentials do not pass through the user/session extractor.
 async fn require_active_tenant(state: &AppState, kb_id: Uuid) -> ApiResult<()> {
-    let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM knowledge_bases k
+    let active: Option<Uuid> = sqlx::query_scalar(
+        "SELECT o.id FROM knowledge_bases k
          JOIN workspaces w ON w.id=k.workspace_id
          JOIN organizations o ON o.id=w.org_id
          LEFT JOIN managed_tenants t ON t.org_id=o.id
-         WHERE k.id=$1 AND NOT o.disabled AND NOT COALESCE(t.suspended,false))",
+         WHERE k.id=$1 AND NOT o.disabled AND NOT COALESCE(t.suspended,false)",
     )
     .bind(kb_id)
-    .fetch_one(&state.pool)
+    .fetch_optional(&state.pool)
     .await?;
-    if !active {
-        return Err(kee_core::AppError::Forbidden.into());
-    }
+    crate::meter::enter(&state.pool,active.ok_or(kee_core::AppError::Forbidden)?).await?;
     Ok(())
 }

@@ -328,6 +328,15 @@ pub async fn upload(
         }
 
         let sha256 = hex(&Sha256::digest(&bytes));
+        let limit:Option<String>=sqlx::query_scalar("SELECT CASE
+          WHEN $2 > a.file_bytes THEN 'file'
+          WHEN EXISTS(SELECT 1 FROM documents WHERE kb_id=$3 AND sha256=$4 AND purged_at IS NULL) THEN NULL
+          WHEN s.documents>=a.documents THEN 'documents'
+          WHEN s.storage_bytes+$2>a.storage_bytes THEN 'storage' END
+          FROM active_resources a CROSS JOIN LATERAL resource_space(a.org_id,a.history) s WHERE org_id=$1")
+          .bind(caller.user.org_id).bind(bytes.len() as i64).bind(kb_id).bind(&sha256)
+          .fetch_one(&state.pool).await?;
+        if let Some(key)=limit {return Err(crate::meter::exceeded(&key).into())}
         state
             .blob
             .put(&sha256, &bytes)

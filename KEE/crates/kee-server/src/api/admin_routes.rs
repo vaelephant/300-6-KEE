@@ -21,7 +21,7 @@ async fn check_target(state: &AppState, user: &User, target: Uuid) -> ApiResult<
     Ok(())
 }
 
-fn require_admin(user: &User) -> Result<(), AppError> {
+pub(super) fn require_admin(user: &User) -> Result<(), AppError> {
     if user.is_admin {
         Ok(())
     } else {
