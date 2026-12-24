@@ -9,7 +9,7 @@ pub async fn list(pool: &PgPool, workspace_id: Uuid) -> AppResult<Vec<MemberView
          FROM memberships m JOIN users u ON u.id = m.user_id
          -- 停用的人不再出现在成员列表里（见 `users.deactivated_at`）。成员关系那一行留着——
          -- 恢复账号时不必重新加回每一个工作区
-         WHERE m.workspace_id = $1 AND u.deactivated_at IS NULL
+         WHERE m.workspace_id = $1 AND u.deactivated_at IS NULL AND u.org_id = (SELECT org_id FROM workspaces WHERE id=$1)
          ORDER BY m.created_at",
     )
     .bind(workspace_id)
@@ -59,8 +59,9 @@ pub async fn set_role(
     // 加进工作区,它在成员列表里又看不见（那条查询过滤了停用的）,
     // 于是成了一条谁也发现不了的授权
     let exists: Option<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM users WHERE id = $1 AND deactivated_at IS NULL")
+        sqlx::query_as("SELECT id FROM users WHERE id = $1 AND deactivated_at IS NULL AND org_id = (SELECT org_id FROM workspaces WHERE id=$2)")
             .bind(user_id)
+            .bind(workspace_id)
             .fetch_optional(pool)
             .await?;
     if exists.is_none() {

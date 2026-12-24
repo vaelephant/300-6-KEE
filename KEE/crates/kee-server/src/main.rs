@@ -2,6 +2,7 @@ mod adjudication;
 mod alerting;
 mod api;
 mod auth;
+mod meter;
 mod blob;
 mod client_ctx;
 mod docs_corpus;
@@ -132,6 +133,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(explain_db_error)?;
 
+    let _ = meter::POOL.set(pool.clone());
     // 凭据封印钥匙：环境变量优先，否则数据目录下的 secret.key（首次启动生成）。
     // **钥匙不进库**——库泄漏不等于凭据泄漏，是这一层的全部意义。空串按未设置处理，
     // 理由同下面的 JWT 密钥

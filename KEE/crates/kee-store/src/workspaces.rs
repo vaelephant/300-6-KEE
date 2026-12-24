@@ -7,7 +7,7 @@ pub async fn list_for_user(pool: &PgPool, user_id: Uuid) -> AppResult<Vec<Worksp
     let rows = sqlx::query_as(
         "SELECT w.* FROM workspaces w
          JOIN memberships m ON m.workspace_id = w.id
-         WHERE m.user_id = $1
+         WHERE m.user_id = $1 AND w.org_id = (SELECT org_id FROM users WHERE id=$1)
          ORDER BY w.created_at",
     )
     .bind(user_id)
@@ -52,7 +52,9 @@ pub async fn get(pool: &PgPool, id: Uuid) -> AppResult<Workspace> {
 /// 取用户在工作区中的角色；非成员返回 None。
 pub async fn role_of(pool: &PgPool, user_id: Uuid, workspace_id: Uuid) -> AppResult<Option<Role>> {
     let role: Option<(String,)> =
-        sqlx::query_as("SELECT role FROM memberships WHERE user_id = $1 AND workspace_id = $2")
+        sqlx::query_as("SELECT m.role FROM memberships m JOIN users u ON u.id=m.user_id
+            JOIN workspaces w ON w.id=m.workspace_id AND w.org_id=u.org_id
+            WHERE m.user_id = $1 AND m.workspace_id = $2")
             .bind(user_id)
             .bind(workspace_id)
             .fetch_optional(pool)

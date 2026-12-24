@@ -94,6 +94,19 @@ pub(crate) async fn require_reader_kb(
     Ok(kb)
 }
 
+/// UI hint only. Every mutation checks both permissions again.
+pub async fn document_access(
+    State(state): State<AppState>,
+    caller: SessionOrToken,
+    Path(kb_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let kb = require_reader_kb(&state, &caller, kb_id).await?;
+    let role = kee_store::access::kb_role(&state.pool, &caller.user, &kb).await?;
+    let can_write = caller.require_write(Some(kb_id)).is_ok()
+        && role.is_some_and(|role| role >= Role::Editor);
+    Ok(Json(json!({ "can_read": true, "can_write": can_write })))
+}
+
 /// Serve the retained original named by the document ledger.
 pub async fn content(
     State(state): State<AppState>,
@@ -269,12 +282,13 @@ pub async fn by_external_id(
 /// 批量上传（multipart，可多文件）。重复内容（同 KB 同 sha256）跳过。
 pub async fn upload(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    caller: SessionOrToken,
     Path(kb_id): Path<Uuid>,
     Query(q): Query<UploadQuery>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<serde_json::Value>> {
-    kee_store::access::require_kb(&state.pool, &user, kb_id, Role::Editor).await?;
+    caller.require_write(Some(kb_id))?;
+    kee_store::access::require_kb(&state.pool, &caller.user, kb_id, Role::Editor).await?;
     let target_source = match q.source {
         Some(sid) => {
             let src = kee_store::sources::get(&state.pool, sid).await?;
@@ -314,6 +328,15 @@ pub async fn upload(
         }
 
         let sha256 = hex(&Sha256::digest(&bytes));
+        let limit:Option<String>=sqlx::query_scalar("SELECT CASE
+          WHEN $2 > a.file_bytes THEN 'file'
+          WHEN EXISTS(SELECT 1 FROM documents WHERE kb_id=$3 AND sha256=$4 AND purged_at IS NULL) THEN NULL
+          WHEN s.documents>=a.documents THEN 'documents'
+          WHEN s.storage_bytes+$2>a.storage_bytes THEN 'storage' END
+          FROM active_resources a CROSS JOIN LATERAL resource_space(a.org_id,a.history) s WHERE org_id=$1")
+          .bind(caller.user.org_id).bind(bytes.len() as i64).bind(kb_id).bind(&sha256)
+          .fetch_one(&state.pool).await?;
+        if let Some(key)=limit {return Err(crate::meter::exceeded(&key).into())}
         state
             .blob
             .put(&sha256, &bytes)
@@ -332,7 +355,19 @@ pub async fn upload(
         )
         .await
         {
-            Ok(doc) => created.push(doc),
+            Ok(doc) => {
+                let _ = kee_store::audit::record(
+                    &state.pool,
+                    Some(kb_id),
+                    caller.user.id,
+                    "document.uploaded",
+                    "document",
+                    Some(doc.id),
+                    kee_store::audit::via_token(json!({ "filename": doc.filename }), caller.token_id()),
+                )
+                .await;
+                created.push(doc);
+            }
             Err(AppError::Conflict(_)) => {
                 skipped.push(json!({ "filename": filename, "reason": "duplicate content" }));
             }
@@ -372,11 +407,11 @@ pub struct DocsQuery {
 /// 整张表打进浏览器；而客户端筛选还有个更隐蔽的毛病——它只筛得到已经拿下来的那些。
 pub async fn list(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    caller: SessionOrToken,
     Path(kb_id): Path<Uuid>,
     Query(q): Query<DocsQuery>,
 ) -> ApiResult<Json<kee_core::models::DocumentPage>> {
-    kee_store::access::require_kb(&state.pool, &user, kb_id, Role::Viewer).await?;
+    require_reader_kb(&state, &caller, kb_id).await?;
     let page = kee_store::documents::page(
         &state.pool,
         kb_id,
@@ -437,11 +472,11 @@ pub async fn retry_failed(
 /// 文档详情 + 全部分块（文档查看器用）。
 pub async fn detail(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    caller: SessionOrToken,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let doc = kee_store::documents::get(&state.pool, id).await?;
-    kee_store::access::require_kb(&state.pool, &user, doc.kb_id, Role::Viewer).await?;
+    require_reader_kb(&state, &caller, doc.kb_id).await?;
     let chunks = kee_store::documents::chunks_full(&state.pool, id).await?;
     let extracted_chunks =
         kee_store::documents::extracted_chunk_count(&state.pool, id).await?;
@@ -467,14 +502,16 @@ pub async fn extractions(
 
 pub async fn delete(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    caller: SessionOrToken,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let doc = kee_store::documents::get(&state.pool, id).await?;
-    kee_store::access::require_kb(&state.pool, &user, doc.kb_id, Role::Editor).await?;
+    require_reader_kb(&state, &caller, doc.kb_id).await?;
+    caller.require_write(Some(doc.kb_id))?;
+    kee_store::access::require_kb(&state.pool, &caller.user, doc.kb_id, Role::Editor).await?;
 
     // 墓碑，不是减法（#268）：文档、分块、证据、原始文件都留着；只作废没有别的出处的事实
-    let report = kee_store::documents::delete(&state.pool, doc.kb_id, id, Some(user.id)).await?;
+    let report = kee_store::documents::delete(&state.pool, doc.kb_id, id, Some(caller.user.id)).await?;
     let search = state.search.clone();
     let did = id.to_string();
     tokio::task::spawn_blocking(move || search.delete_document(&did))
@@ -486,15 +523,15 @@ pub async fn delete(
     let _ = kee_store::audit::record(
         &state.pool,
         Some(doc.kb_id),
-        user.id,
+        caller.user.id,
         "document.deleted",
         "document",
         Some(id),
-        json!({
+        kee_store::audit::via_token(json!({
             "filename": doc.filename,
             "deletion_id": report.deletion_id,
             "invalidated_facts": report.invalidated_facts,
-        }),
+        }), caller.token_id()),
     )
     .await;
     state.emit_document(doc.kb_id, id);

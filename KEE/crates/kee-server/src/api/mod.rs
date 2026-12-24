@@ -28,6 +28,8 @@ mod settings_routes;
 mod sources_routes;
 #[cfg(test)]
 mod static_files_tests;
+mod tenant_routes;
+mod resources;
 mod token_routes;
 mod tools;
 mod tools_graph;
@@ -102,6 +104,8 @@ fn with_static_files(mut app: Router, web_dist: &str) -> Router {
 pub fn router(state: AppState, cfg: &AppConfig) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/tenants", get(tenant_routes::list))
+        .route("/tenants/{id}", put(tenant_routes::create).patch(tenant_routes::update))
         .route("/auth/register", post(auth_routes::register))
         .route("/auth/login", post(auth_routes::login))
         .route("/auth/logout", post(auth_routes::logout))
@@ -195,6 +199,12 @@ pub fn router(state: AppState, cfg: &AppConfig) -> Router {
             "/admin/deployment",
             get(admin_routes::get_deployment).put(admin_routes::put_deployment),
         )
+        .route("/admin/resource-plans",get(resources::plans))
+        .route("/admin/resource-plans/{code}",put(resources::save))
+        .route("/admin/tenants/{id}/resources",get(resources::detail).put(resources::assign))
+        .route("/kbs/{id}/resources",get(resources::summary))
+        .route("/admin/tenants", get(admin_routes::tenants))
+        .route("/admin/tenants/{id}", patch(admin_routes::set_tenant_state))
         .route("/admin/users", post(admin_routes::create_user))
         // 停用 / 恢复账号（见 `users.deactivated_at`）。DELETE 的语义是「这个人不再有访问权」,
         // 而不是「这一行没了」——归因照旧查得到
@@ -282,6 +292,10 @@ pub fn router(state: AppState, cfg: &AppConfig) -> Router {
             get(documents_routes::list)
                 .post(documents_routes::upload)
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route(
+            "/kbs/{id}/documents/access",
+            get(documents_routes::document_access),
         )
         // 一键重试：抽取失败往往是成批的（模型端点断了一阵，那段时间进来的全挂）
         .route(
@@ -658,7 +672,7 @@ pub fn router(state: AppState, cfg: &AppConfig) -> Router {
     通用 HTTP 客户端看到 200 当成功，解析器看到的是一张网页。
     给嵌套的 API 路由自己一个兜底，形状与其余错误一致（error.rs 里
     `NotFound` 就映射成 404）。 */
-    let api = api.fallback(|| async { ApiErr(AppError::NotFound) });
+    let api = api.route_layer(axum::middleware::from_fn(crate::meter::capture)).fallback(|| async { ApiErr(AppError::NotFound) });
     let mut app = Router::new()
         .nest("/api/v1", api)
         /* 版本号写错、或者干脆忘了写的请求（`/api/kbs`、`/api/v2/...`）落不进上面

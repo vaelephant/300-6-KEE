@@ -1,5 +1,5 @@
 //! KB 级访问判定 —— 全部 KB 作用域路由的唯一鉴权入口。
-//! 判定链：系统管理员 → 全通；kb_members 矩阵有记录 → 按矩阵角色；
+//! 判定链：先校验所属组织；系统管理员 → 本组织；kb_members 矩阵有记录 → 按矩阵角色；
 //! open 库 → 按部署角色（隐形 workspace 的 membership）；
 //! restricted 库无记录 → NotFound（不泄露库的存在）。
 
@@ -10,6 +10,16 @@ use uuid::Uuid;
 
 /// 用户在某 KB 的有效角色（None = 不可见）。
 pub async fn kb_role(pool: &PgPool, user: &User, kb: &KnowledgeBase) -> AppResult<Option<Role>> {
+    let same_org: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND org_id = $2)",
+    )
+    .bind(kb.workspace_id)
+    .bind(user.org_id)
+    .fetch_one(pool)
+    .await?;
+    if !same_org {
+        return Ok(None);
+    }
     if user.is_admin {
         return Ok(Some(Role::Owner));
     }
@@ -41,7 +51,7 @@ pub async fn kb_role(pool: &PgPool, user: &User, kb: &KnowledgeBase) -> AppResul
 /// **改上面那个函数就必须改这个**。之所以不用循环调 `kb_role` 拼出来：
 /// 告警列表是跨库的，逐条一次查询就是 N+1，而告警数会随部署规模长。
 /// 三条分支与 `kb_role` 一一对应，顺序也一致：
-///   1. is_admin → 全部 KB，Owner
+///   1. is_admin → 本组织 KB，Owner
 ///   2. kb_members 有记录 → 矩阵角色
 ///   3. open 库 + 该工作区的 membership → Viewer
 ///
@@ -49,7 +59,11 @@ pub async fn kb_role(pool: &PgPool, user: &User, kb: &KnowledgeBase) -> AppResul
 /// 那个函数已被工作区路由限定过范围，这个没有。
 pub async fn visible_kb_roles(pool: &PgPool, user: &User) -> AppResult<Vec<(Uuid, Role)>> {
     if user.is_admin {
-        let ids: Vec<(Uuid,)> = sqlx::query_as("SELECT id FROM knowledge_bases")
+        let ids: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT k.id FROM knowledge_bases k JOIN workspaces w ON w.id = k.workspace_id
+             WHERE w.org_id = $1",
+        )
+            .bind(user.org_id)
             .fetch_all(pool)
             .await?;
         return Ok(ids.into_iter().map(|(id,)| (id, Role::Owner)).collect());
@@ -61,9 +75,12 @@ pub async fn visible_kb_roles(pool: &PgPool, user: &User) -> AppResult<Vec<(Uuid
                  AND EXISTS (SELECT 1 FROM memberships ws
                              WHERE ws.workspace_id = k.workspace_id AND ws.user_id = $1))
          FROM knowledge_bases k
-         LEFT JOIN kb_members m ON m.kb_id = k.id AND m.user_id = $1",
+         JOIN workspaces w ON w.id = k.workspace_id
+         LEFT JOIN kb_members m ON m.kb_id = k.id AND m.user_id = $1
+         WHERE w.org_id = $2",
     )
     .bind(user.id)
+    .bind(user.org_id)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -115,7 +132,9 @@ pub async fn kb_members(pool: &PgPool, kb_id: Uuid) -> AppResult<Vec<KbMemberVie
         "SELECT m.user_id, u.email, u.display_name, m.role
          FROM kb_members m JOIN users u ON u.id = m.user_id
          -- 停用的人不出现在成员列表里（见 `users.deactivated_at`）；成员关系那一行留着
-         WHERE m.kb_id = $1 AND u.deactivated_at IS NULL ORDER BY u.display_name",
+         WHERE m.kb_id = $1 AND u.deactivated_at IS NULL
+           AND u.org_id = (SELECT w.org_id FROM knowledge_bases k JOIN workspaces w ON w.id=k.workspace_id WHERE k.id=$1)
+         ORDER BY u.display_name",
     )
     .bind(kb_id)
     .fetch_all(pool)
@@ -134,6 +153,17 @@ pub async fn set_kb_member(
         return Err(AppError::Validation(
             "role must be viewer, editor or admin".into(),
         ));
+    }
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM knowledge_bases k JOIN workspaces w ON w.id = k.workspace_id
+         JOIN users u ON u.org_id = w.org_id WHERE k.id = $1 AND u.id = $2 AND u.deactivated_at IS NULL)",
+    )
+    .bind(kb_id)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    if !valid {
+        return Err(AppError::NotFound);
     }
     // 改角色不改写最初邀请人（加入信息记录的是"谁引进来的"）
     sqlx::query(

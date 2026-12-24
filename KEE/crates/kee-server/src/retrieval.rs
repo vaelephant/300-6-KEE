@@ -159,6 +159,7 @@ async fn fused_hits(
     recall: Recall<'_>,
     embeddings: Option<&mut llm_util::EmbedCache>,
 ) -> AppResult<(Vec<ScoredChunk>, bool)> {
+    crate::meter::search(&state.pool,kb_id).await?;
     let bm25 = {
         let search = state.search.clone();
         let kb = kb_id.to_string();

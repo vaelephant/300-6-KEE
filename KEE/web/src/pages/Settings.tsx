@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { Plus, X } from "lucide-react";
 import { api, type DataSourceView } from "../api";
-import { LANG_NAMES, S } from "../i18n";
+import { Plans, TenantResources } from "./Resources";
+import { LANG_NAMES, S, lang } from "../i18n";
 import { useKb } from "../kb";
 import { toast } from "../toast";
 import {
@@ -220,6 +221,71 @@ function SourceGrants({ sourceId }: { sourceId: string }) {
 }
 
 /** 部署级配置：注册开关 + worker 并发。 */
+function TenantAdmin() {
+  const text = S.settings.tenants;
+  const [usage,setUsage]=useState<{id:string;name:string}|null>(null);
+  const [offset, setOffset] = useState(0);
+  const [target, setTarget] = useState<{id: string; name: string; disabled: boolean} | null>(null);
+  const client = useQueryClient();
+  const tenants = useQuery({
+    queryKey: ["adminTenants", offset],
+    queryFn: () => api.adminTenants(offset),
+  });
+  const change = useMutation({
+    mutationFn: (row: {id: string; disabled: boolean}) => api.setTenantState(row.id, !row.disabled),
+    onSuccess: () => {
+      setTarget(null);
+      void client.invalidateQueries({ queryKey: ["adminTenants"] });
+    },
+  });
+  return (
+    <SettingsCard title={text.title} hint={text.hint}>
+      {tenants.error && <p role="alert" className="text-small text-danger">{tenants.error.message}</p>}
+      <div className="overflow-x-auto">
+        <Table>
+          <THead>
+            <Tr><Th>{text.name}</Th><Th>{text.source}</Th><Th>{text.count}</Th><Th>{text.status}</Th><Th /></Tr>
+          </THead>
+          <TBody>
+            {tenants.data?.items.map(row => (
+              <Tr key={row.id}>
+                <Td>{row.name}<div className="text-fine text-ink-2">{row.id}</div></Td>
+                <Td>{row.application ?? text.local}</Td>
+                <Td>{row.kb_count}</Td>
+                <Td>{row.disabled ? text.disabled : row.suspended ? text.paused : text.active}</Td>
+                <Td>
+                  <LinkButton className="mr-3" onClick={()=>setUsage(row)}>{lang==="zh"?"配额与用量":"Usage"}</LinkButton>
+                  {row.own ? text.current : (
+                    <LinkButton disabled={change.isPending} onClick={() => { change.reset(); setTarget(row); }}>
+                      {row.disabled ? text.enable : text.disable}
+                    </LinkButton>
+                  )}
+                </Td>
+              </Tr>
+            ))}
+          </TBody>
+        </Table>
+      </div>
+      <div className="flex gap-3">
+        <LinkButton onClick={() => void tenants.refetch()}>{text.refresh}</LinkButton>
+        {offset > 0 && <LinkButton onClick={() => setOffset(offset - 50)}>{text.prev}</LinkButton>}
+        {tenants.data?.more && <LinkButton onClick={() => setOffset(offset + 50)}>{text.next}</LinkButton>}
+      </div>
+      <Dialog open={!!usage} onOpenChange={v=>{if(!v)setUsage(null);}} title={usage?.name??""} closeLabel={S.ui.close}>
+        {usage && <TenantResources key={usage.id} id={usage.id}/>}
+      </Dialog>
+      <Dialog open={!!target} onOpenChange={open => { if (!open) setTarget(null); }}
+        title={target?.name ?? ""} closeLabel={S.ui.close}
+        description={target?.disabled ? text.restoreHint : text.stopHint}>
+        {change.error && <p role="alert" className="text-small text-danger">{change.error.message}</p>}
+        <Button disabled={!target || change.isPending} onClick={() => target && change.mutate(target)}>
+          {target?.disabled ? text.enable : text.disable}
+        </Button>
+      </Dialog>
+    </SettingsCard>
+  );
+}
+
 export function DeploymentAdmin() {
   const queryClient = useQueryClient();
   const dep = useQuery({
@@ -263,6 +329,8 @@ export function DeploymentAdmin() {
     /* 一件事一张卡，与库设置同一副排法。改即生效的（注册开关、默认本体语言）
        没有底栏——它们没有"保存"这一步；数字要按一下才算数的，按钮在底栏 */
     <div className="space-y-4">
+      <TenantAdmin />
+      <Plans />
       <SettingsCard title={S.settings.cardAccounts}>
         <Checkbox
           checked={open}

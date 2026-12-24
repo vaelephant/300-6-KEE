@@ -89,7 +89,7 @@ impl Fixture {
             .1
     }
 
-    fn read_paths(&self) -> [(Method, String); 11] {
+    fn read_paths(&self) -> [(Method, String); 14] {
         let (kb, person, entity, fact, doc) =
             (self.kb, self.person, self.entity, self.fact, self.doc);
         [
@@ -107,6 +107,9 @@ impl Fixture {
                 Method::GET,
                 format!("/kbs/{kb}/ontology/entity-types/{person}/entities"),
             ),
+            (Method::GET, format!("/kbs/{kb}/documents/access")),
+            (Method::GET, format!("/kbs/{kb}/documents")),
+            (Method::GET, format!("/documents/{doc}")),
             (Method::GET, format!("/documents/{doc}/extractions")),
             (Method::GET, format!("/kbs/{kb}/export?format=turtle")),
             (Method::POST, format!("/kbs/{kb}/search")),
@@ -446,6 +449,62 @@ async fn an_exact_name_search_by_a_read_token_returns_only_that_entity() -> anyh
             "with exact only Zhang San is found: {}",
             answers[1]
         );
+        Ok(())
+    }
+    .await;
+    f.cleanup().await?;
+    result
+}
+
+#[tokio::test]
+async fn document_mutations_require_scope_membership_and_editor() -> anyhow::Result<()> {
+    let Some(f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let result = async {
+        let read = f.read_token(f.kb).await;
+        let (_, write) = kee_store::tokens::issue(
+            &f.pool, f.reader, "writer", "write", Some(&[f.kb]), None,
+        ).await?;
+        let (_, outside) = kee_store::tokens::issue(
+            &f.pool, f.reader, "other", "write", Some(&[f.other_kb]), None,
+        ).await?;
+        let path = format!("/documents/{}", f.doc);
+        let upload = |token: &str| {
+            Request::post(format!("/api/v1/kbs/{}/documents", f.kb))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "multipart/form-data; boundary=example")
+                .body(Body::from(concat!(
+                    "--example\r\nContent-Disposition: form-data; name=\"file\"; filename=\"case.txt\"\r\n",
+                    "Content-Type: text/plain\r\n\r\nexample text\r\n--example--\r\n"
+                )))
+        };
+        let denied = StatusCode::FORBIDDEN;
+        anyhow::ensure!(f.send(Method::DELETE, &path, &write).await? == denied);
+        anyhow::ensure!(f.app.clone().oneshot(upload(&write)?).await?.status() == denied);
+        sqlx::query("UPDATE kb_members SET role = 'editor' WHERE kb_id = $1 AND user_id = $2")
+            .bind(f.kb)
+            .bind(f.reader)
+            .execute(&f.pool)
+            .await?;
+        anyhow::ensure!(f.send(Method::DELETE, &path, &read).await? == denied);
+        anyhow::ensure!(f.send(Method::DELETE, &path, &outside).await? == StatusCode::NOT_FOUND);
+        for token in [&read, &outside] {
+            anyhow::ensure!(f.app.clone().oneshot(upload(token)?).await?.status() == denied);
+        }
+        anyhow::ensure!(f.app.clone().oneshot(upload(&write)?).await?.status() == StatusCode::OK);
+        anyhow::ensure!(f.send(Method::DELETE, &path, &write).await? == StatusCode::OK);
+        let id = kee_store::tokens::authenticate(&f.pool, &write).await?.token_id;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE kb_id = $1 AND actor_id = $2
+             AND action IN ('document.uploaded', 'document.deleted') AND detail->>'token_id' = $3",
+        )
+        .bind(f.kb)
+        .bind(f.reader)
+        .bind(id.to_string())
+        .fetch_one(&f.pool)
+        .await?;
+        anyhow::ensure!(count == 2);
         Ok(())
     }
     .await;
