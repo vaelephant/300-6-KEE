@@ -74,6 +74,19 @@ pub async fn issue(
     kb_ids: Option<&[Uuid]>,
     expires_at: Option<DateTime<Utc>>,
 ) -> AppResult<(TokenView, String)> {
+    let mut conn = pool.acquire().await?;
+    issue_on(&mut conn, user_id, name, scope, kb_ids, expires_at).await
+}
+
+/// Issue inside the provisioning transaction; never publish a half-created tenant.
+pub async fn issue_on(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    name: &str,
+    scope: &str,
+    kb_ids: Option<&[Uuid]>,
+    expires_at: Option<DateTime<Utc>>,
+) -> AppResult<(TokenView, String)> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 64 {
         return AppResult::Err(AppError::invalid(
@@ -110,7 +123,7 @@ pub async fn issue(
     .bind(scope)
     .bind(kb_ids)
     .bind(expires_at)
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await?;
     Ok((view, plain))
 }

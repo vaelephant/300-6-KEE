@@ -28,6 +28,7 @@ mod settings_routes;
 mod sources_routes;
 #[cfg(test)]
 mod static_files_tests;
+mod tenant_routes;
 mod token_routes;
 mod tools;
 mod tools_graph;
@@ -102,6 +103,8 @@ fn with_static_files(mut app: Router, web_dist: &str) -> Router {
 pub fn router(state: AppState, cfg: &AppConfig) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/tenants", get(tenant_routes::list))
+        .route("/tenants/{id}", put(tenant_routes::create).patch(tenant_routes::update))
         .route("/auth/register", post(auth_routes::register))
         .route("/auth/login", post(auth_routes::login))
         .route("/auth/logout", post(auth_routes::logout))
@@ -195,6 +198,8 @@ pub fn router(state: AppState, cfg: &AppConfig) -> Router {
             "/admin/deployment",
             get(admin_routes::get_deployment).put(admin_routes::put_deployment),
         )
+        .route("/admin/tenants", get(admin_routes::tenants))
+        .route("/admin/tenants/{id}", patch(admin_routes::set_tenant_state))
         .route("/admin/users", post(admin_routes::create_user))
         // 停用 / 恢复账号（见 `users.deactivated_at`）。DELETE 的语义是「这个人不再有访问权」,
         // 而不是「这一行没了」——归因照旧查得到

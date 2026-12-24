@@ -12,6 +12,15 @@ use crate::error::ApiResult;
 use crate::state::AppState;
 use uuid::Uuid;
 
+async fn check_target(state: &AppState, user: &User, target: Uuid) -> ApiResult<()> {
+    let ok: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND org_id=$2)")
+        .bind(target).bind(user.org_id).fetch_one(&state.pool).await?;
+    if !ok {
+        return Err(AppError::NotFound.into());
+    }
+    Ok(())
+}
+
 fn require_admin(user: &User) -> Result<(), AppError> {
     if user.is_admin {
         Ok(())
@@ -144,6 +153,7 @@ pub async fn create_user(
     let hash = auth::hash_password(&req.password)?;
     let created = kee_store::accounts::admin_create_user(
         &state.pool,
+        user.org_id,
         req.email.trim(),
         &hash,
         req.display_name.trim(),
@@ -168,6 +178,7 @@ pub async fn deactivate_user(
     Path(target): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_admin(&user)?;
+    check_target(&state, &user, target).await?;
     kee_store::accounts::deactivate_user(&state.pool, target, user.id).await?;
     let _ = kee_store::audit::record(
         &state.pool,
@@ -193,6 +204,7 @@ pub async fn reactivate_user(
     Path(target): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_admin(&user)?;
+    check_target(&state, &user, target).await?;
     kee_store::accounts::reactivate_user(&state.pool, target).await?;
     let _ = kee_store::audit::record(
         &state.pool,
@@ -220,6 +232,7 @@ pub async fn set_system_admin(
     Json(req): Json<SetSystemAdminReq>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_admin(&user)?;
+    check_target(&state, &user, target).await?;
     kee_store::accounts::set_system_admin(&state.pool, target, user.id, req.is_admin).await?;
     let action = if req.is_admin {
         "user.admin_granted"
@@ -237,4 +250,58 @@ pub async fn set_system_admin(
     )
     .await;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Platform administrators see metadata only. Reading documents still requires
+/// a same-organization user. Platform suspension overrides application status.
+#[derive(Deserialize)]
+pub struct TenantPage {
+    #[serde(default)]
+    offset: i64,
+}
+
+pub async fn tenants(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    axum::extract::Query(page): axum::extract::Query<TenantPage>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_admin(&user)?;
+    let rows: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',o.id,'name',o.name,'application',t.application,
+            'disabled',o.disabled,'suspended',COALESCE(t.suspended,false),'own',o.id=$1,
+            'kb_count',(SELECT count(*) FROM knowledge_bases k
+                JOIN workspaces w ON w.id=k.workspace_id WHERE w.org_id=o.id))
+         FROM organizations o LEFT JOIN managed_tenants t ON o.id=t.org_id
+         ORDER BY o.created_at DESC,o.id LIMIT 51 OFFSET $2",
+    ).bind(user.org_id).bind(page.offset.max(0)).fetch_all(&state.pool).await?;
+    Ok(Json(json!({"more": rows.len() > 50, "items": rows.into_iter().take(50).collect::<Vec<_>>()})))
+}
+
+#[derive(Deserialize)]
+pub struct TenantState {
+    disabled: bool,
+}
+
+pub async fn set_tenant_state(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<TenantState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_admin(&user)?;
+    if id == user.org_id {
+        return Err(AppError::Forbidden.into());
+    }
+    let mut tx = state.pool.begin().await?;
+    let change = sqlx::query("UPDATE organizations SET disabled=$1 WHERE id=$2")
+        .bind(body.disabled).bind(id).execute(&mut *tx).await?;
+    if change.rows_affected() == 0 {
+        return Err(AppError::NotFound.into());
+    }
+    kee_store::audit::record_on(
+        &mut tx, None, Some(user.id), "tenant.state_changed", "organization", Some(id),
+        json!({"disabled":body.disabled}),
+    ).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
 }

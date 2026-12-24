@@ -64,6 +64,8 @@ services:
       # 不设：首次启动自动生成一条存进 deployment_settings。这里若给缺省值，
       # 自动生成就永远走不到，所有部署又会共用同一个人人皆知的密钥。
       KEE_JWT_SECRET:
+      KEE_TENANT_KEYS:
+      KEE_ISOLATE_REGISTRATION:
       KEE_SECRET_KEY:
       KEE_WEB_DIST: /app/web-dist
       KEE_DATA_DIR: /app/data

@@ -594,6 +594,7 @@ pub async fn push(
     if !push_key_matches(source.ingest_token.as_deref(), token) {
         return Err(kee_core::AppError::Unauthorized.into());
     }
+    require_active_tenant(&state, source.kb_id).await?;
 
     let run = kee_store::sources::start_run(&state.pool, source.id).await?;
     match handle_push(&state, &source, &bytes).await {
@@ -653,6 +654,7 @@ pub async fn push_statements(
     if !push_key_matches(source.ingest_token.as_deref(), token) {
         return Err(kee_core::AppError::Unauthorized.into());
     }
+    require_active_tenant(&state, source.kb_id).await?;
 
     let run = kee_store::sources::start_run(&state.pool, source.id).await?;
     match handle_statements_push(&state, &source, &bytes).await {
@@ -1002,4 +1004,22 @@ mod tests {
         assert!(validate_rss_config("rss", &json!({ "content_mode": "all" })).is_err());
         assert!(validate_rss_config("url", &json!({ "content_mode": "all" })).is_ok());
     }
+}
+
+/// Push credentials do not pass through the user/session extractor.
+async fn require_active_tenant(state: &AppState, kb_id: Uuid) -> ApiResult<()> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM knowledge_bases k
+         JOIN workspaces w ON w.id=k.workspace_id
+         JOIN organizations o ON o.id=w.org_id
+         LEFT JOIN managed_tenants t ON t.org_id=o.id
+         WHERE k.id=$1 AND NOT o.disabled AND NOT COALESCE(t.suspended,false))",
+    )
+    .bind(kb_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !active {
+        return Err(kee_core::AppError::Forbidden.into());
+    }
+    Ok(())
 }

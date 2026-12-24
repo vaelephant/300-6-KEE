@@ -1873,6 +1873,15 @@ export const api = {
       method: "DELETE",
     }),
 
+  adminTenants: (offset: number) =>
+    request<{ more: boolean; items: {
+      id: string; name: string; application: string | null; kb_count: number;
+      disabled: boolean; suspended: boolean; own: boolean;
+    }[] }>(`/api/v1/admin/tenants?offset=${offset}`),
+  setTenantState: (id: string, disabled: boolean) =>
+    request<{ ok: boolean }>(`/api/v1/admin/tenants/${id}`, {
+      method: "PATCH", body: JSON.stringify({ disabled }),
+    }),
   adminDeployment: () =>
     request<{
       open_registration: boolean;

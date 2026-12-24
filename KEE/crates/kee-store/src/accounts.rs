@@ -14,7 +14,7 @@ pub struct Registered {
     pub general_kb: Option<Uuid>,
 }
 
-/// 注册（单租户模型）：
+/// 注册（多租户模式下每位自助注册者拥有独立组织，兼容模式下加入默认组织）：
 /// - 部署内还没有组织 → 首个用户：创建组织 + 默认工作区，成为 owner + 系统管理员；
 /// - 已有组织 → 加入该组织，并以 viewer 进入默认（最早的）工作区；
 ///   `open_registration = false` 时拒绝（仅引导首用户例外）。
@@ -48,12 +48,21 @@ async fn register_in(
     org_name: Option<&str>,
     open_registration: bool,
 ) -> AppResult<Registered> {
+    // Serialize the bootstrap decision, including concurrent SSO registrations.
+    sqlx::query("SELECT pg_advisory_xact_lock(132001)").execute(&mut **tx).await?;
     let existing_org: Option<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM organizations ORDER BY created_at LIMIT 1")
+        sqlx::query_as("SELECT id FROM organizations o WHERE NOT EXISTS
+            (SELECT 1 FROM managed_tenants mt WHERE mt.org_id=o.id) ORDER BY created_at LIMIT 1")
             .fetch_optional(&mut **tx)
             .await?;
 
-    let result = match existing_org {
+    let bootstrap = existing_org.is_none();
+    let isolate = std::env::var("KEE_TENANT_KEYS").is_ok_and(|s| !s.trim().is_empty())
+        || std::env::var("KEE_ISOLATE_REGISTRATION").as_deref() == Ok("1");
+    if !bootstrap && !open_registration {
+        return Err(AppError::invalid("registration_closed", "Registration is closed"));
+    }
+    let result = match existing_org.filter(|_| !isolate) {
         None => {
             // 首个用户：引导整个部署
             let org_id = Uuid::now_v7();
@@ -63,7 +72,7 @@ async fn register_in(
                 .execute(&mut **tx)
                 .await?;
 
-            let user = insert_user(tx, org_id, email, password_hash, display_name, true).await?;
+            let user = insert_user(tx, org_id, email, password_hash, display_name, bootstrap).await?;
 
             let workspace: Workspace = sqlx::query_as(
                 "INSERT INTO workspaces (id, org_id, name) VALUES ($1, $2, $3) RETURNING *",
@@ -79,12 +88,6 @@ async fn register_in(
             (user, workspace, Some(kb_id))
         }
         Some((org_id,)) => {
-            if !open_registration {
-                return Err(AppError::invalid(
-                    "registration_closed",
-                    "Registration is closed for this deployment. Contact your administrator.",
-                ));
-            }
             let user = insert_user(tx, org_id, email, password_hash, display_name, false).await?;
 
             // 加入默认（最早的）工作区；异常情况下组织没有工作区则补建一个
@@ -206,17 +209,13 @@ async fn insert_general_kb(
 /// 管理员代开账号：加入既有组织 + 默认工作区，部署角色由管理员指定。
 pub async fn admin_create_user(
     pool: &PgPool,
+    org_id: Uuid,
     email: &str,
     password_hash: &str,
     display_name: &str,
     role: Role,
 ) -> AppResult<User> {
     let mut tx = pool.begin().await?;
-    let (org_id,): (Uuid,) =
-        sqlx::query_as("SELECT id FROM organizations ORDER BY created_at LIMIT 1")
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| AppError::Validation("Deployment not bootstrapped yet".into()))?;
     let user = insert_user(&mut tx, org_id, email, password_hash, display_name, false).await?;
     let ws: Option<(Uuid,)> =
         sqlx::query_as("SELECT id FROM workspaces WHERE org_id = $1 ORDER BY created_at LIMIT 1")
@@ -236,7 +235,9 @@ pub async fn admin_create_user(
 /// 「一个 email 在停用账号里可能重复」时不会随机返回其中一条（唯一索引
 /// 现在是部分的，只约束在职账号，见 `users.deactivated_at`）。
 pub async fn find_user_by_email(pool: &PgPool, email: &str) -> AppResult<Option<User>> {
-    let user = sqlx::query_as("SELECT * FROM users WHERE email = $1 AND deactivated_at IS NULL")
+    let user = sqlx::query_as("SELECT * FROM users WHERE email = $1 AND deactivated_at IS NULL
+         AND EXISTS (SELECT 1 FROM organizations o WHERE o.id=users.org_id AND NOT o.disabled)
+         AND NOT EXISTS (SELECT 1 FROM managed_tenants t WHERE t.org_id=users.org_id)")
         .bind(email)
         .fetch_optional(pool)
         .await?;
@@ -250,7 +251,9 @@ pub async fn find_user_by_email(pool: &PgPool, email: &str) -> AppResult<Option<
 /// 地方（审计、合并日志、改类账本）**要照旧查得到**——事情是他做的，人停用了
 /// 不等于那件事没发生。
 pub async fn find_user_by_id(pool: &PgPool, id: Uuid) -> AppResult<Option<User>> {
-    let user = sqlx::query_as("SELECT * FROM users WHERE id = $1 AND deactivated_at IS NULL")
+    let user = sqlx::query_as("SELECT * FROM users WHERE id = $1 AND deactivated_at IS NULL
+         AND EXISTS (SELECT 1 FROM organizations o WHERE o.id=users.org_id AND NOT o.disabled)
+         AND NOT EXISTS (SELECT 1 FROM managed_tenants t WHERE t.org_id=users.org_id AND t.suspended)")
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -433,7 +436,9 @@ pub async fn account_for_sso(
     let mut tx = pool.begin().await?;
     // 本次只拒绝快照中已有的歧义；阻止并发开户产生重复邮箱需要另行迁移并处理存量重复。
     let mut active: Vec<User> = sqlx::query_as(
-        "SELECT * FROM users WHERE lower(email) = lower($1) AND deactivated_at IS NULL LIMIT 2",
+        "SELECT * FROM users WHERE lower(email) = lower($1) AND deactivated_at IS NULL
+         AND EXISTS (SELECT 1 FROM organizations o WHERE o.id=users.org_id AND NOT o.disabled)
+         AND NOT EXISTS (SELECT 1 FROM managed_tenants t WHERE t.org_id=users.org_id) LIMIT 2",
     )
     .bind(email)
     .fetch_all(&mut *tx)
