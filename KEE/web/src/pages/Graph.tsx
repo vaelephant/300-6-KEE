@@ -265,6 +265,18 @@ const DAY_MS = 24 * 3600 * 1000;
 /** 播放中新元素的淡入时长 */
 const FADE_MS = 320;
 
+// 全库文档统计不随图谱的节点上限、时间轴或邻域筛选变化。
+export function fmtLibraryStats(totals?: {
+  kb_tokens: number;
+  kb_chunks: number;
+  kb_unmeasured: number;
+}) {
+  if (totals?.kb_tokens == null || totals.kb_chunks == null) return null;
+  const { kb_tokens, kb_chunks, kb_unmeasured } = totals;
+  const prefix = kb_unmeasured > 0 ? "≥ " : "";
+  return `${prefix}${kb_tokens.toLocaleString()} Tokens · ${kb_chunks.toLocaleString()} Chunks`;
+}
+
 export function Graph() {
   const kbId = useKbId();
   const { kb } = useKb();
@@ -406,6 +418,14 @@ export function Graph() {
         : api.graphOverview(kb!.id, nodeBudget),
     enabled: !!kb,
   });
+
+  // 与文库使用同一统计口径。文档事件会刷新 ["documents", kbId] 下的查询。
+  const totals = useQuery({
+    queryKey: ["documents", kbId, "graphTotals"],
+    queryFn: () => api.documents(kbId, { limit: 1, offset: 0 }),
+    enabled: kb?.id === kbId,
+  });
+  const libraryStats = fmtLibraryStats(totals.data);
 
   // 全图模式走全库实体搜索；子图模式只在已加载的子图内客户端过滤
   const inSubgraph = !!focusEntity;
@@ -1679,6 +1699,20 @@ export function Graph() {
           )}
             </div>
           </div>
+          {libraryStats && totals.data && (
+            <Link
+              to="/kb/$kbId/library"
+              params={{ kbId }}
+              className="pointer-events-auto u-num u-hover-ink text-right text-fine text-ink-2"
+              title={[
+                S.library.libraryTotals,
+                totals.data.kb_unmeasured > 0 && S.library.tokensMissing(totals.data.kb_unmeasured),
+                S.steps.openLibrary,
+              ].filter(Boolean).join(" · ")}
+            >
+              {libraryStats}
+            </Link>
+          )}
           {/* **单独一行，不做统计文字的前缀。**
               当前缀时它一出现就把整块撑宽，而这一块是靠右的——
               于是每次重新布局，左边的档位按钮都会被挤着跳一下。

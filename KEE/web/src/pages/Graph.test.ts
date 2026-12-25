@@ -20,6 +20,7 @@ vi.hoisted(() => {
 
 import {
   fmtInterval,
+  fmtLibraryStats,
   proofIndentClass,
   PROOF_INDENT_CAP,
   walkProofSteps,
@@ -286,5 +287,20 @@ describe("proofIndentClass", () => {
     for (let depth = 0; depth <= 12; depth++) {
       expect(proofIndentClass(depth)).toContain("mt-1");
     }
+  });
+});
+
+describe("graph library totals", () => {
+  it("distinguishes loading from an empty knowledge base", () => {
+    expect(fmtLibraryStats()).toBeNull();
+    expect(fmtLibraryStats({ kb_tokens: 0, kb_chunks: 0, kb_unmeasured: 0 }))
+      .toBe("0 Tokens · 0 Chunks");
+  });
+
+  it("marks only the token count as incomplete during backfill", () => {
+    const totals = { kb_tokens: 12500, kb_chunks: 42, kb_unmeasured: 1 };
+    const label = `${(12500).toLocaleString()} Tokens · 42 Chunks`;
+    expect(fmtLibraryStats(totals)).toBe(`≥ ${label}`);
+    expect(fmtLibraryStats({ ...totals, kb_unmeasured: 0 })).toBe(label);
   });
 });
