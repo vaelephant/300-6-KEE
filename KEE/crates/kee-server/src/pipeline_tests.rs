@@ -1564,3 +1564,36 @@ async fn pipeline_progress_emits_stable_stage_events() -> anyhow::Result<()> {
 
     f.cleanup().await
 }
+
+#[tokio::test]
+async fn library_counts_original_tokens_across_pages_and_excludes_deleted() -> anyhow::Result<()> {
+    use kee_store::documents;
+    let Some(f) = fixture(FakeEmbed::new(Duration::from_millis(1))).await? else {
+        return Ok(());
+    };
+    let text = format!("# 投标资格\n\n{}", "企业需提供有效的资质证书。\n\n".repeat(100));
+    let doc = f.document_with_text(&text).await?;
+    super::process_document(&f.state, doc).await?;
+    let parsed = kee_ingest::parse("long.md", text.as_bytes())?;
+    let tokens = kee_ingest::count_tokens(&parsed.text) as i64;
+    let chunks = f.stored(doc).await?.len() as i64;
+    assert!(chunks > 1);
+    let page = documents::page(&f.pool, f.kb, None, None, None, false, 1, 0).await?;
+    assert_eq!(page.docs[0].document.token_count, Some(tokens));
+    assert_eq!((page.kb_tokens, page.kb_chunks, page.kb_unmeasured), (tokens, chunks, 0));
+
+    sqlx::query("UPDATE documents SET token_count = NULL WHERE id = $1")
+        .bind(doc)
+        .execute(&f.pool)
+        .await?;
+    let before = f.fake.arrivals().len();
+    crate::token_stats::backfill(&f.state, Some(f.kb)).await?;
+    assert_eq!(f.fake.arrivals().len(), before);
+    let filtered = documents::page(&f.pool, f.kb, None, Some("no-match"), None, false, 1, 1).await?;
+    assert!(filtered.docs.is_empty());
+    assert_eq!((filtered.kb_tokens, filtered.kb_chunks), (tokens, chunks));
+    documents::delete(&f.pool, f.kb, doc, None).await?;
+    let trash = documents::page(&f.pool, f.kb, None, None, None, true, 1, 0).await?;
+    assert_eq!((trash.deleted, trash.kb_tokens, trash.kb_chunks), (1, 0, 0));
+    f.cleanup().await
+}

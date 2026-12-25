@@ -371,7 +371,7 @@ export function Library() {
         offset: page * PAGE_SIZE,
       }),
     enabled: !!kb,
-    placeholderData: (prev) => prev,
+    placeholderData: (prev, query) => query?.queryKey[1] === kb?.id ? prev : undefined,
     refetchInterval: (q) =>
       q.state.data?.docs?.some((d) => isBusy(d.status, d.graph_status))
         ? 2_000
@@ -741,6 +741,20 @@ export function Library() {
               </>
             }
           />
+          {docs.data?.kb_tokens != null && !showHistory && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 py-3 text-small text-ink-2 tabular-nums">
+              <span>{S.library.libraryTotals}</span>
+              <span title={S.library.tokenBasis}>
+                <strong className="font-medium text-ink">{docs.data.kb_tokens.toLocaleString()}</strong> Tokens
+              </span>
+              <span>
+                <strong className="font-medium text-ink">{docs.data.kb_chunks.toLocaleString()}</strong> {S.library.colChunks}
+              </span>
+              {docs.data.kb_unmeasured > 0 && (
+                <span>{S.library.tokensMissing(docs.data.kb_unmeasured)}</span>
+              )}
+            </div>
+          )}
             <input
               ref={fileInput}
               type="file"
@@ -826,7 +840,8 @@ export function Library() {
                     )}
                     <th className="px-4 py-3 font-medium">{S.library.colStatus}</th>
                     <th className="px-4 py-3 font-medium">{S.library.colGraph}</th>
-                    <th className="px-4 py-3 font-medium">{S.library.colChunks}</th>
+                    <th className="px-4 py-3 font-medium text-right" title={S.library.tokenBasis}>Tokens</th>
+                    <th className="px-4 py-3 font-medium text-right whitespace-nowrap">{S.library.colChunks}</th>
                     <th className="px-4 py-3 font-medium">{S.library.colSize}</th>
                     {/* 动作两列都不带表头：列名说的是「这一格是什么」，
                         而这两格是「能做什么」，标题是多出来的一行噪声 */}
@@ -2550,7 +2565,12 @@ function DocRow({
           </td>
         </>
       )}
-      <td className="px-4 py-3 text-ink-2">{doc.chunk_count || "—"}</td>
+      <td className="px-4 py-3 text-right tabular-nums text-ink-2">
+        {doc.status === "ready" ? doc.token_count?.toLocaleString() ?? "—" : "—"}
+      </td>
+      <td className="px-4 py-3 text-right tabular-nums text-ink-2">
+        {doc.status === "ready" ? doc.chunk_count.toLocaleString() : "—"}
+      </td>
       <td className="px-4 py-3 text-ink-2">{formatSize(doc.size_bytes)}</td>
       {/* 动作自成一列。徽章说的是这一行现在是什么状态，动作说的是能拿它怎么办；
           两件事挤在一格里，读的人得先分辨哪个字是可点的。

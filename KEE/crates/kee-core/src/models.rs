@@ -112,6 +112,9 @@ pub struct Document {
     pub graph_started_at: Option<DateTime<Utc>>,
     pub text_len: i32,
     pub chunk_count: i32,
+    /// Parsed source before any repeated headings or table headers.
+    #[serde(default)]
+    pub token_count: Option<i64>,
     pub tags: Vec<String>,
     /// 来源内的逻辑身份（相对路径 / url / rss guid / api external_id）；上传为 NULL
     pub external_key: Option<String>,
@@ -1779,6 +1782,10 @@ pub struct DocumentListItem {
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentPage {
     pub docs: Vec<DocumentListItem>,
+    /// Whole library, live ready documents only. Independent of list filters.
+    pub kb_tokens: i64,
+    pub kb_chunks: i64,
+    pub kb_unmeasured: i64,
     /// 命中筛选的总数（分页器用它）
     pub total: i64,
     /// 摄入完成（`status = 'ready'`）的篇数：重抽的作用范围

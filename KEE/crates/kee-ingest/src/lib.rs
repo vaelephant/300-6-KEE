@@ -173,6 +173,7 @@ mod reading;
 mod table;
 pub mod transcript;
 
+pub use chunker::tokens as count_tokens;
 pub use chunker::{chunk_segments, chunk_text, chunk_with_budget, ChunkPiece, BUDGET_TOKENS};
 /// Decode fetched text with the same encoding detection as file ingestion.
 pub use parsers::plain_text as decode_text;

@@ -269,7 +269,7 @@ pub async fn replace_content_and_enqueue_processing(
         return Err(AppError::NotFound);
     }
     sqlx::query(
-        "UPDATE documents SET filename = $2, mime = $3, size_bytes = $4, sha256 = $5,
+        "UPDATE documents SET filename = $2, mime = $3, size_bytes = $4, sha256 = $5, token_count = NULL,
                 doc_time = COALESCE($6, doc_time),
                 doc_time_source = CASE WHEN $6 IS NULL THEN doc_time_source ELSE 'source' END,
                 status = 'pending', graph_status = 'none', error = NULL,
@@ -352,7 +352,7 @@ pub async fn upsert_source_document_tx(
             return Ok(document);
         }
         sqlx::query(
-            "UPDATE documents SET filename = $2, mime = $3, size_bytes = $4, sha256 = $5,
+            "UPDATE documents SET filename = $2, mime = $3, size_bytes = $4, sha256 = $5, token_count = NULL,
                     doc_time = COALESCE($6, doc_time), status = 'pending', graph_status = 'none',
                     error = NULL, missing_since = NULL, updated_at = now()
              WHERE id = $1",
@@ -407,7 +407,7 @@ pub async fn upsert_source_document_tx(
             .await?;
         if document.sha256 != sha256 {
             sqlx::query(
-                "UPDATE documents SET filename = $2, mime = $3, size_bytes = $4, sha256 = $5,
+                "UPDATE documents SET filename = $2, mime = $3, size_bytes = $4, sha256 = $5, token_count = NULL,
                         doc_time = COALESCE($6, doc_time), status = 'pending', graph_status = 'none',
                         error = NULL, missing_since = NULL, updated_at = now()
                  WHERE id = $1",
@@ -575,9 +575,12 @@ pub async fn page(
     .await?;
 
     // 墓碑数是整库的：左栏那一行不随作用域变
-    let (deleted_total,): (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM documents
-          WHERE kb_id = $1 AND deleted_at IS NOT NULL AND purged_at IS NULL",
+    let (deleted_total, kb_tokens, kb_chunks, kb_unmeasured): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE deleted_at IS NOT NULL),
+                coalesce(sum(token_count) FILTER (WHERE deleted_at IS NULL AND status = 'ready'), 0)::bigint,
+                coalesce(sum(chunk_count) FILTER (WHERE deleted_at IS NULL AND status = 'ready'), 0)::bigint,
+                count(*) FILTER (WHERE deleted_at IS NULL AND status = 'ready' AND token_count IS NULL)
+           FROM documents WHERE kb_id = $1 AND purged_at IS NULL",
     )
     .bind(kb_id)
     .fetch_one(pool)
@@ -601,6 +604,9 @@ pub async fn page(
         extracting: stats.2,
         failed: stats.3,
         deleted: deleted_total,
+        kb_tokens,
+        kb_chunks,
+        kb_unmeasured,
     })
 }
 
@@ -1120,6 +1126,7 @@ pub async fn finish_processing_if_current(
     input: &ProcessingInput,
     text_len: i32,
     chunk_count: i32,
+    token_count: i64,
     graph_status: Option<&str>,
 ) -> AppResult<bool> {
     let mut tx = pool.begin().await?;
@@ -1128,7 +1135,7 @@ pub async fn finish_processing_if_current(
     }
     sqlx::query(
         "UPDATE documents SET status = 'ready', error = NULL, reader_needed = NULL, reader_task = NULL,
-                text_len = $2, chunk_count = $3,
+                text_len = $2, chunk_count = $3, token_count = $5,
                 graph_status = coalesce($4, graph_status),
                 graph_error = CASE WHEN $4 IS NULL THEN graph_error ELSE NULL END,
                 updated_at = now() WHERE id = $1",
@@ -1137,6 +1144,7 @@ pub async fn finish_processing_if_current(
     .bind(text_len)
     .bind(chunk_count)
     .bind(graph_status)
+    .bind(token_count)
     .execute(&mut *tx)
     .await?;
     if graph_status == Some("queued") {
@@ -1541,7 +1549,7 @@ pub async fn purge(pool: &PgPool, kb_id: Uuid, id: Uuid) -> AppResult<PurgeRepor
         .await?;
     sqlx::query(
         "UPDATE documents
-            SET purged_at = clock_timestamp(), external_key = NULL, text_len = 0, chunk_count = 0,
+            SET purged_at = clock_timestamp(), external_key = NULL, text_len = 0, chunk_count = 0, token_count = NULL,
                 updated_at = now()
           WHERE id = $1",
     )

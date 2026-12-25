@@ -63,7 +63,8 @@ fn bpe() -> &'static CoreBPE {
     BPE.get_or_init(|| tiktoken_rs::cl100k_base().expect("cl100k 的排名表随 crate 内嵌"))
 }
 
-fn tokens(s: &str) -> usize {
+/// Count ordinary cl100k_base tokens without interpreting special markers.
+pub fn tokens(s: &str) -> usize {
     bpe().encode_ordinary(s).len()
 }
 

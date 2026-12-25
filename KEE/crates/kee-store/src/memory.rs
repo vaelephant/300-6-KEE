@@ -58,9 +58,9 @@ pub async fn get_or_create_memory_doc(pool: &PgPool, kb_id: Uuid) -> AppResult<U
     sqlx::query(
         "INSERT INTO documents
             (id, kb_id, source_id, filename, mime, size_bytes, sha256,
-             status, graph_status, external_key, doc_time_source)
+             status, graph_status, external_key, doc_time_source, token_count)
          VALUES ($1, $2, $3, 'memory-log.md', 'text/markdown', 0, 'memory:log',
-                 'ready', 'done', $4, 'none')",
+                 'ready', 'done', $4, 'none', 0)",
     )
     .bind(id)
     .bind(kb_id)
@@ -110,10 +110,12 @@ pub async fn append_episode(
     .await?;
     sqlx::query(
         "UPDATE documents SET chunk_count = chunk_count + 1, size_bytes = size_bytes + $2,
+                token_count = token_count + $3,
                 updated_at = now() WHERE id = $1",
     )
     .bind(doc_id)
     .bind(stamped.len() as i64)
+    .bind(kee_ingest::count_tokens(&stamped) as i64)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

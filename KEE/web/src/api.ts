@@ -223,6 +223,7 @@ export interface Doc {
   /** 本轮图谱抽取开始时刻；行内进度用它续算时长。暂停/继续保留 */
   graph_started_at?: string | null;
   chunk_count: number;
+  token_count?: number | null;
   /** 已打上 extracted_at 的活分块数；图谱抽取进度的分子。旧响应可能缺省 */
   extracted_chunks?: number;
   /** 文档标签。**今天没有任何界面用它**——故意留着，理由写在
@@ -2127,6 +2128,9 @@ export const api = {
     if (opts.state) p.set("state", opts.state);
     return request<{
       docs: Doc[];
+      kb_tokens: number;
+      kb_chunks: number;
+      kb_unmeasured: number;
       total: number;
       /** 下面四个**只按来源作用域算**，不受名字/状态筛选影响——
        *  它们是批量按钮的作用范围 */

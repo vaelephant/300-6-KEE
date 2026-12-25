@@ -206,7 +206,11 @@ async fn run(state: &AppState, input: &ProcessingInput) -> anyhow::Result<()> {
             (reading.text, pieces, Vec::new())
         }
     };
-    let text_len = text.chars().count() as i32;
+    // Count the cleaned source once. Repeated headings belong only to the index.
+    let (text_len, token_count) = tokio::task::spawn_blocking(move || {
+        (text.chars().count() as i32, kee_ingest::count_tokens(&text) as i64)
+    })
+    .await?;
     let Some(chunk_pairs) =
         documents::replace_chunks_if_current(&state.pool, input, &pieces).await?
     else {
@@ -274,6 +278,7 @@ async fn run(state: &AppState, input: &ProcessingInput) -> anyhow::Result<()> {
         input,
         text_len,
         chunk_count,
+        token_count,
         graph_status,
     )
     .await?

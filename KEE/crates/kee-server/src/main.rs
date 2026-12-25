@@ -48,6 +48,7 @@ mod ticket;
 #[cfg(test)]
 mod ticket_golden_tests;
 mod time_resolution;
+mod token_stats;
 mod time_text;
 mod type_alignment;
 mod type_resolution;
@@ -225,6 +226,7 @@ async fn main() -> anyhow::Result<()> {
     ));
 
     alerting::spawn_retention_sweep(state.clone());
+    token_stats::spawn(state.clone());
 
     // 定时摄入调度器：每分钟扫一次到期来源，入队同步任务
     let sched_state = state.clone();
