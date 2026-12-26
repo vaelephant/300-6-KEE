@@ -1,0 +1,51 @@
+{
+  "name": "kee-ops",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 8317",
+    "build": "next build",
+    "start": "next start --port 8317",
+    "start:prod": "next start --hostname 127.0.0.1 --port 8317",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:e2e": "playwright test",
+    "db:apply": "tsx scripts/apply-sql.ts",
+    "db:verify": "tsx scripts/verify-readonly.ts",
+    "db:migrate-kee": "tsx scripts/migrate-kee.ts",
+    "stats:refresh": "tsx scripts/refresh.ts",
+    "stats:reconcile": "tsx scripts/reconcile.ts",
+    "fixtures:gen": "tsx scripts/gen-fixtures.ts"
+  },
+  "dependencies": {
+    "@tanstack/react-table": "8.21.3",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "lucide-react": "0.562.0",
+    "next": "16.5.3",
+    "pg": "8.16.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "recharts": "2.15.4",
+    "server-only": "0.0.1",
+    "tailwind-merge": "3.4.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.57.0",
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/pg": "8.15.6",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.3",
+    "tailwindcss": "4.3.3",
+    "tsx": "4.21.0",
+    "typescript": "^5",
+    "vitest": "3.2.4"
+  },
+  "packageManager": "pnpm@12.21.0"
+}

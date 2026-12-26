@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh KEE ops materialized snapshots
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kee/ops
+EnvironmentFile=/opt/kee/ops/.env.refresh
+ExecStart=/usr/bin/env pnpm stats:refresh
+Nice=10

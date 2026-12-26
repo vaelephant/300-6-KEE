@@ -1,0 +1,19 @@
+[Unit]
+Description=KEE SaaS operations center
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/kee/ops
+EnvironmentFile=/opt/kee/ops/.env
+Environment=NODE_ENV=production
+Environment=PORT=8317
+ExecStart=/usr/bin/env pnpm start:prod
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

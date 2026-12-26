@@ -1,0 +1,16 @@
+# 将运营中心反代到本机 8317。按实际域名改 server_name 与证书。
+# 启用前确认 KEE_OPS_ORIGIN 与浏览器访问源一致。
+
+server {
+  listen 80;
+  server_name ops.example.com;
+
+  location / {
+    proxy_pass http://127.0.0.1:8317;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Origin $http_origin;
+  }
+}
