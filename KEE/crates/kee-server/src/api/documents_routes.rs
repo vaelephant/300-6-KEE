@@ -477,7 +477,17 @@ pub async fn detail(
 ) -> ApiResult<Json<serde_json::Value>> {
     let doc = kee_store::documents::get(&state.pool, id).await?;
     require_reader_kb(&state, &caller, doc.kb_id).await?;
-    let chunks = kee_store::documents::chunks_full(&state.pool, id).await?;
+    let mut chunks = kee_store::documents::chunks_full(&state.pool, id).await?;
+    let chunks = tokio::task::spawn_blocking(move || {
+        for c in &mut chunks {
+            c.chunk_tokens = kee_ingest::count_tokens(&c.text) as i64;
+            c.retrieval_tokens = match &c.context_prefix {
+                Some(p) => kee_ingest::count_tokens(&format!("{p}{}", c.text)) as i64,
+                None => c.chunk_tokens,
+            };
+        }
+        chunks
+    }).await.map_err(anyhow::Error::from)?;
     let extracted_chunks =
         kee_store::documents::extracted_chunk_count(&state.pool, id).await?;
     // 与列表同形：Document 字段摊平，外加抽取进度分子
@@ -614,7 +624,8 @@ pub async fn reindex(state: &AppState, doc: &Document) -> kee_core::AppResult<()
         .collect();
     let search = state.search.clone();
     let (kb, did) = (doc.kb_id.to_string(), doc.id.to_string());
-    tokio::task::spawn_blocking(move || search.reindex_document(&kb, &did, &pairs))
+    let prefixes = crate::contextual::prefixes(&state.pool, Some(doc.id)).await?;
+    tokio::task::spawn_blocking(move || search.index_with_context(&kb, &did, &pairs, &prefixes))
         .await
         .map_err(|e| AppError::Other(e.into()))?
         .map_err(AppError::Other)?;

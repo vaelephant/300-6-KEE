@@ -1168,6 +1168,15 @@ pub struct ConflictView {
 /// 文档查看器用的分块视图。
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ChunkFull {
+    pub context_prefix: Option<String>,
+    pub char_start: i32,
+    pub char_end: i32,
+    pub dimensions: Option<i32>,
+    pub enhanced_vector: bool,
+    #[sqlx(default)]
+    pub chunk_tokens: i64,
+    #[sqlx(default)]
+    pub retrieval_tokens: i64,
     pub id: Uuid,
     pub seq: i32,
     pub text: String,

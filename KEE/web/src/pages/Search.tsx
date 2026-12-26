@@ -6,6 +6,7 @@ import { S } from "../i18n";
 import { useKb, useKbId } from "../kb";
 import { Button, Input, ROW_HOVER } from "../ui";
 import { NextStep, nextStep, useReadiness } from "./NextStep";
+import { ContextLab } from "./ContextLab";
 import { fetchMe } from "../authSession";
 
 const RESULT_PAGE = 10;
@@ -40,7 +41,8 @@ export function Search() {
 
   return (
     <div className="h-full overflow-y-auto p-6">
-      <div className="max-w-2xl mx-auto">
+      <div className="max-w-4xl mx-auto">
+        {kb?.id === kbId && <ContextLab key={kbId} kb={kbId} initial={query ?? ""} />}
         <div className="flex gap-2 mb-6">
           <Input className="flex-1"
             placeholder={S.search.placeholder}

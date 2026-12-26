@@ -40,9 +40,17 @@ pub fn open(index_dir: &Path) -> anyhow::Result<SearchIndex> {
     Ok(search)
 }
 
+#[cfg(test)]
 pub fn rebuild(index_dir: &Path, search: &SearchIndex, rows: Vec<Row>) -> anyhow::Result<()> {
     rebuild_with(index_dir, rows, |kb, doc, batch| {
         search.reindex_document(kb, doc, batch)
+    })
+}
+
+pub fn rebuild_context(index_dir: &Path, search: &SearchIndex, rows: Vec<Row>,
+    prefixes: &std::collections::HashMap<String,String>) -> anyhow::Result<()> {
+    rebuild_with(index_dir, rows, |kb, doc, batch| {
+        search.index_with_context(kb, doc, batch, prefixes)
     })
 }
 

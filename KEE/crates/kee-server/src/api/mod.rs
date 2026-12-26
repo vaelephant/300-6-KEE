@@ -4,6 +4,7 @@ mod alerts_routes;
 mod auth_routes;
 mod chat;
 mod chat_context;
+mod context_routes;
 mod datasource_routes;
 pub(crate) mod documents_routes;
 mod events_routes;
@@ -417,6 +418,8 @@ pub fn router(state: AppState, cfg: &AppConfig) -> Router {
             "/kbs/{id}/ontology/imports/preview",
             post(ontology_routes::preview_import).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
+        .route("/kbs/{id}/context", get(context_routes::status).put(context_routes::configure))
+        .route("/kbs/{id}/context/compare", post(context_routes::compare))
         .route("/kbs/{id}/search", post(search_routes::search))
         .route("/kbs/{id}/chat", post(chat::chat))
         .route("/kbs/{id}/chat/{conversation_id}/stop", post(chat::stop))

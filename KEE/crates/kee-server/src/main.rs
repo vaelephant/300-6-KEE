@@ -49,6 +49,7 @@ mod ticket;
 mod ticket_golden_tests;
 mod time_resolution;
 mod token_stats;
+mod contextual;
 mod time_text;
 mod type_alignment;
 mod type_resolution;
@@ -151,7 +152,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(rows = sealed, "凭据补封完成");
     }
 
-    let index_dir = std::path::Path::new(&cfg.data_dir).join("index");
+    let index_dir = std::path::Path::new(&cfg.data_dir).join("index-context-v1");
     let search = Arc::new(search_recovery::open(&index_dir)?);
     tracing::info!("全文索引就绪: {}", index_dir.display());
 
@@ -379,7 +380,11 @@ async fn reindex_if_empty(pool: &sqlx::PgPool, search: &SearchIndex, index_dir: 
     }
     // Even an empty database completes an interrupted rebuild: otherwise the
     // marker would make every subsequent startup discard an empty generation.
-    match search_recovery::rebuild(index_dir, search, rows) {
+    let prefixes = match contextual::prefixes(pool, None).await {
+        Ok(p) => p,
+        Err(e) => { tracing::error!(error=%e,"读取增强索引失败"); return; }
+    };
+    match search_recovery::rebuild_context(index_dir, search, rows, &prefixes) {
         Ok(()) if total > 0 => tracing::info!(chunks = total, "全文索引重建完成"),
         Ok(()) => {}
         Err(e) => tracing::warn!(error = %e, "全文索引未重建完，下次启动重试"),
@@ -396,6 +401,7 @@ async fn dispatch(st: &state::AppState, job: &kee_store::jobs::Job) -> anyhow::R
             tracing::info!(job_id = job.id, "noop 任务执行成功");
             Ok(())
         }
+        "context_document" => contextual::process(st, &job.payload).await,
         "process_document" => {
             let id = payload_document_id(&job.payload)?;
             pipeline::process_document(st, id).await

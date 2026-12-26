@@ -10,6 +10,7 @@ import { fmtTime } from "../time";
 import { GroupLabel, LinkButton, PageHeader, Pager, pageSlice } from "../ui";
 import { AddOntologyRegressionDialog } from "./AddOntologyRegressionDialog";
 import { QuotedText } from "../ui/citation";
+import { ChunkInspector } from "./ContextLab";
 import { ProcessTimeline } from "./ProcessTimeline";
 import { SourcesRail } from "./SourcesRail";
 
@@ -147,6 +148,7 @@ export function DocViewer() {
                   </div>
                   {/* 从一条图谱事实的号跳来时，标出说出它的那一句（#968 的后续） */}
                   {hit && quote ? <QuotedText text={c.text} quotes={[quote]} /> : c.text}
+                  <ChunkInspector chunk={c} />
                 </div>
 
                 {/* 抽取对照栏：这个分块产出了哪些事实（实体可跳图谱）。

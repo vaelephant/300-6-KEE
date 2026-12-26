@@ -1309,6 +1309,13 @@ export interface Evidence {
 }
 
 export interface ChunkFull {
+  context_prefix?: string | null;
+  char_start?: number;
+  char_end?: number;
+  dimensions?: number | null;
+  enhanced_vector?: boolean;
+  chunk_tokens?: number;
+  retrieval_tokens?: number;
   id: string;
   seq: number;
   text: string;
@@ -1707,7 +1714,30 @@ export type ResourceSnapshot = {
   daily:(UsageDay & {day:string})[];
   events?:{id:string;occurred_at:string;label:string;status:number;kind:string;input_tokens:number;output_tokens:number;usage_known:boolean}[];
 };
+export interface ContextHit {
+  id: string;
+  document_id: string;
+  filename: string;
+  seq: number;
+  text: string;
+  bm25_rank: number | null;
+  vector_rank: number | null;
+}
+export interface Comparison {
+  baseline: ContextHit[];
+  enhanced: ContextHit[];
+  vector_used: boolean;
+}
 export const api = {
+  contextStatus: (kb: string) => request<{
+    level: number; ready: number; total: number; pending: number; failed: number; admin: boolean;
+  }>(`/api/v1/kbs/${kb}/context`),
+  setContext: (kb: string, level: number) => request<{level: number}>(`/api/v1/kbs/${kb}/context`, {
+    method: "PUT", body: JSON.stringify({level}),
+  }),
+  compareContext: (kb: string, q: string) => request<Comparison>(`/api/v1/kbs/${kb}/context/compare`, {
+    method: "POST", body: JSON.stringify({q}),
+  }),
   resourcePlans: () => request<ResourcePlan[]>("/api/v1/admin/resource-plans"),
   savePlan: (p:ResourcePlan) => request<ResourcePlan>("/api/v1/admin/resource-plans/"+p.code,{method:"PUT",body:JSON.stringify({...p,code:undefined})}),
   tenantResources:(id:string)=>request<ResourceSnapshot>("/api/v1/admin/tenants/"+id+"/resources"),

@@ -1147,6 +1147,11 @@ pub async fn finish_processing_if_current(
     .bind(token_count)
     .execute(&mut *tx)
     .await?;
+    let level: i32 = sqlx::query_scalar("SELECT context_level FROM knowledge_bases WHERE id=$1")
+        .bind(input.document.kb_id).fetch_one(&mut *tx).await?;
+    if level > 0 {
+        queue_context(&mut tx, input.document.id, level).await?;
+    }
     if graph_status == Some("queued") {
         crate::jobs::enqueue_with_max_attempts_tx(
             &mut tx,
@@ -1646,6 +1651,12 @@ async fn replace_chunks_for_snapshot(
     .fetch_one(&mut *tx)
     .await?;
 
+    // 文档换版可能改变上下文，即使某一段正文没有变。
+    sqlx::query("UPDATE chunks SET context_prefix=NULL, context_embedding=NULL
+        WHERE document_id=$1 AND superseded_at IS NULL AND context_prefix IS NOT NULL")
+        .bind(document_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE documents SET context_state='idle',context_run=NULL,context_level=0,context_model=NULL WHERE id=$1")
+        .bind(document_id).execute(&mut *tx).await?;
     // 认领池：现行块按文本分组（同文重复块按多重集配对，各认领各的）
     // 认领按「文本 + 出处」：同一句话从原文里读到和从扫描页上认出来，不是同一块（0040）
     type Stored = (
@@ -1949,8 +1960,12 @@ pub async fn chunks_full(
     document_id: Uuid,
 ) -> AppResult<Vec<kee_core::models::ChunkFull>> {
     let rows = sqlx::query_as(
-        "SELECT id, seq, text, origin, origin_model, anchor FROM chunks
-         WHERE document_id = $1 AND superseded_at IS NULL ORDER BY seq",
+        "SELECT c.id, c.seq, c.text, c.origin, c.origin_model, c.anchor, c.char_start, c.char_end,
+                CASE WHEN k.context_level>0 THEN c.context_prefix END AS context_prefix,
+                k.context_level>0 AND c.context_embedding IS NOT NULL AS enhanced_vector,
+                vector_dims(coalesce(CASE WHEN k.context_level>0 THEN c.context_embedding END,c.embedding)) AS dimensions
+         FROM chunks c JOIN knowledge_bases k ON k.id=c.kb_id
+         WHERE c.document_id = $1 AND c.superseded_at IS NULL ORDER BY c.seq",
     )
     .bind(document_id)
     .fetch_all(pool)
@@ -2086,6 +2101,14 @@ pub async fn vector_search(
     as_of: Option<DateTime<Utc>>,
     documents: Option<&[Uuid]>,
 ) -> AppResult<Vec<Uuid>> {
+    vector_search_mode(pool,kb_id,embedding,limit,as_of,documents,false).await
+}
+
+pub async fn vector_search_mode(
+    pool: &PgPool, kb_id: Uuid, embedding: &[f32], limit: i64,
+    as_of: Option<DateTime<Utc>>, documents: Option<&[Uuid]>, enhanced: bool,
+) -> AppResult<Vec<Uuid>> {
+    let column = if enhanced { "COALESCE(c.context_embedding, c.embedding)" } else { "c.embedding" };
     let dims = embedding.len();
     if dims == 0 {
         return Ok(Vec::new());
@@ -2096,7 +2119,7 @@ pub async fn vector_search(
     let rows: Vec<(Uuid,)> = sqlx::query_as(&format!(
         "WITH nearest AS MATERIALIZED (
              SELECT id, {distance} AS distance FROM chunks c
-             WHERE c.kb_id = $1 AND c.embedding IS NOT NULL AND {live}
+             WHERE c.kb_id = $1 AND {column} IS NOT NULL AND {live}
                AND {same_dims}{only}
              ORDER BY {distance}
              LIMIT $3
@@ -2108,8 +2131,8 @@ pub async fn vector_search(
         } else {
             ""
         },
-        same_dims = crate::vector_index::same_dims("c.embedding", dims),
-        distance = crate::vector_index::distance("c.embedding", 2, dims),
+        same_dims = crate::vector_index::same_dims(column, dims),
+        distance = crate::vector_index::distance(column, 2, dims),
         resort = crate::vector_index::RESORT,
     ))
     .bind(kb_id)
@@ -2315,4 +2338,14 @@ pub async fn live_chunk_count(pool: &PgPool) -> AppResult<i64> {
             .fetch_one(pool)
             .await?,
     )
+}
+
+/// A generation id fences late results after replacement, cancellation or a new rebuild.
+pub async fn queue_context(tx: &mut Transaction<'_, Postgres>, id: Uuid, level: i32) -> AppResult<()> {
+    let run = Uuid::now_v7();
+    sqlx::query("UPDATE documents SET context_run=$2, context_state='queued' WHERE id=$1")
+        .bind(id).bind(run).execute(&mut **tx).await?;
+    crate::jobs::enqueue_with_max_attempts_tx(tx,"context_document",
+        serde_json::json!({"document_id":id,"run":run,"level":level}),1).await?;
+    Ok(())
 }

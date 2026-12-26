@@ -28,6 +28,7 @@ pub struct SearchIndex {
     f_kb_id: Field,
     f_document_id: Field,
     f_text: Field,
+    f_enhanced: Field,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +51,11 @@ impl SearchIndex {
         let f_text = schema_builder.add_text_field(
             "text",
             TextOptions::default().set_indexing_options(text_indexing),
+        );
+        let f_enhanced = schema_builder.add_text_field(
+            "contextual_text",
+            TextOptions::default().set_indexing_options(TextFieldIndexing::default()
+                .set_tokenizer(JIEBA).set_index_option(IndexRecordOption::WithFreqsAndPositions)),
         );
         let schema = schema_builder.build();
 
@@ -82,6 +88,7 @@ impl SearchIndex {
             f_kb_id,
             f_document_id,
             f_text,
+            f_enhanced,
         })
     }
 
@@ -92,6 +99,13 @@ impl SearchIndex {
         document_id: &str,
         chunks: &[(String, String)],
     ) -> anyhow::Result<()> {
+        self.index_with_context(kb_id, document_id, chunks, &HashMap::new())
+    }
+
+    pub fn index_with_context(
+        &self, kb_id: &str, document_id: &str, chunks: &[(String, String)],
+        prefixes: &HashMap<String, String>,
+    ) -> anyhow::Result<()> {
         let mut writer = self.writer.lock().expect("writer 锁中毒");
         writer.delete_term(Term::from_field_text(self.f_document_id, document_id));
         for (chunk_id, text) in chunks {
@@ -100,6 +114,11 @@ impl SearchIndex {
             doc.add_text(self.f_kb_id, kb_id);
             doc.add_text(self.f_document_id, document_id);
             doc.add_text(self.f_text, text);
+            if let Some(prefix) = prefixes.get(chunk_id) {
+                doc.add_text(self.f_enhanced, format!("{prefix}{text}"));
+            } else {
+                doc.add_text(self.f_enhanced, text);
+            }
             writer.add_document(doc)?;
         }
         writer.commit()?;
@@ -149,6 +168,13 @@ impl SearchIndex {
         limit: usize,
         documents: Option<&[String]>,
     ) -> anyhow::Result<Vec<Hit>> {
+        self.search_mode(kb_id, query, limit, documents, false)
+    }
+
+    pub fn search_mode(
+        &self, kb_id: &str, query: &str, limit: usize, documents: Option<&[String]>, enhanced: bool,
+    ) -> anyhow::Result<Vec<Hit>> {
+        let field = if enhanced { self.f_enhanced } else { self.f_text };
         let mut analyzer = self.analyzer.clone();
         let mut stream = analyzer.token_stream(query);
         let mut term_queries: Vec<(Occur, Box<dyn Query>)> = Vec::new();
@@ -161,7 +187,7 @@ impl SearchIndex {
             term_queries.push((
                 Occur::Should,
                 Box::new(TermQuery::new(
-                    Term::from_field_text(self.f_text, word),
+                    Term::from_field_text(field, word),
                     IndexRecordOption::WithFreqs,
                 )),
             ));

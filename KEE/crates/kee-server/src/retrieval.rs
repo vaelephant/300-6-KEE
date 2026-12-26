@@ -77,6 +77,8 @@ pub async fn hybrid(
         workspace_id,
         query,
         Recall {
+            enhanced: None,
+            lexical_only: false,
             per_channel: RECALL_PER_CHANNEL,
             as_of,
             documents: None,
@@ -121,6 +123,8 @@ pub async fn hybrid_scored(
         workspace_id,
         query,
         Recall {
+            enhanced: None,
+            lexical_only: false,
             per_channel: MAX_DEPTH,
             as_of: opts.as_of,
             documents: documents.as_deref(),
@@ -145,6 +149,8 @@ pub async fn hybrid_scored(
 /// 每一路怎么召回：取几条、按哪一刻、只在哪些文档里（None 即全库）
 #[derive(Clone, Copy)]
 struct Recall<'a> {
+    enhanced: Option<bool>,
+    lexical_only: bool,
     per_channel: usize,
     as_of: Option<chrono::DateTime<chrono::Utc>>,
     documents: Option<&'a [Uuid]>,
@@ -160,6 +166,13 @@ async fn fused_hits(
     embeddings: Option<&mut llm_util::EmbedCache>,
 ) -> AppResult<(Vec<ScoredChunk>, bool)> {
     crate::meter::search(&state.pool,kb_id).await?;
+    let enhanced = match (recall.as_of, recall.enhanced) {
+        (Some(_), _) => false,
+        (_, Some(mode)) => mode,
+        _ => sqlx::query_scalar::<_,bool>("SELECT context_level>0 FROM knowledge_bases WHERE id=$1")
+            .bind(kb_id).fetch_one(&state.pool).await?,
+    };
+    let recall = Recall { enhanced:Some(enhanced), ..recall };
     let bm25 = {
         let search = state.search.clone();
         let kb = kb_id.to_string();
@@ -168,7 +181,7 @@ async fn fused_hits(
             .documents
             .map(|ids| ids.iter().map(Uuid::to_string).collect());
         let limit = recall.per_channel;
-        tokio::task::spawn_blocking(move || search.search(&kb, &query, limit, documents.as_deref()))
+        tokio::task::spawn_blocking(move || search.search_mode(&kb, &query, limit, documents.as_deref(), enhanced))
     };
     // `join!` 不是 `try_join!`：向量那一路失败是降级不是错误（见 vector_channel），
     // `try_join!` 会把模型故障变成检索报错
@@ -217,6 +230,19 @@ async fn fused_hits(
     Ok((hits, vector_used))
 }
 
+/// Same query vector, depth and permissions. Each side is a metered search.
+/// If the first embedding failed, run both arms in lexical mode.
+pub async fn compare(state:&AppState, kb:Uuid, ws:Uuid, q:&str)
+    -> AppResult<(Vec<ScoredChunk>,Vec<ScoredChunk>,bool)> {
+    let mut cache=llm_util::EmbedCache::new();
+    let base=Recall{enhanced:Some(false),lexical_only:false,per_channel:MAX_DEPTH,as_of:None,documents:None};
+    let (mut raw,used)=fused_hits(state,kb,ws,q,base,Some(&mut cache)).await?;
+    let (mut enhanced,_)=fused_hits(state,kb,ws,q,Recall{enhanced:Some(true),lexical_only:!used,..base},Some(&mut cache)).await?;
+    raw.truncate(5);
+    enhanced.truncate(5);
+    Ok((raw,enhanced,used))
+}
+
 /// 第 `channel` 路里的名次，从 1 数
 fn position(ranks: &[Option<usize>], channel: usize) -> Option<u32> {
     ranks
@@ -240,6 +266,7 @@ async fn vector_channel(
     recall: Recall<'_>,
     cache: Option<&mut llm_util::EmbedCache>,
 ) -> AppResult<Option<Vec<String>>> {
+    if recall.lexical_only { return Ok(None); }
     let vector = match cache.as_deref().and_then(|c| c.get(query)).cloned() {
         Some(v) => v,
         None => {
@@ -264,13 +291,14 @@ async fn vector_channel(
             v
         }
     };
-    let ids = kee_store::documents::vector_search(
+    let ids = kee_store::documents::vector_search_mode(
         &state.pool,
         kb_id,
         &vector,
         recall.per_channel as i64,
         recall.as_of,
         recall.documents,
+        recall.enhanced.unwrap_or(false),
     )
     .await?;
     Ok(Some(ids.into_iter().map(|id| id.to_string()).collect()))

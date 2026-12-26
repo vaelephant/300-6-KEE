@@ -1597,3 +1597,37 @@ async fn library_counts_original_tokens_across_pages_and_excludes_deleted() -> a
     assert_eq!((trash.deleted, trash.kb_tokens, trash.kb_chunks), (1, 0, 0));
     f.cleanup().await
 }
+
+#[tokio::test]
+async fn contextual_retrieval_preserves_evidence_and_shares_query_vector() -> anyhow::Result<()> {
+    let Some(f) = fixture(FakeEmbed::new(Duration::ZERO)).await? else {
+        return Ok(());
+    };
+    Mock::given(method("POST")).and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices":[{"message":{"role":"assistant","content":"orchardneedle"},"finish_reason":"stop"}]
+        }))).mount(&f.server).await;
+    kee_store::settings::upsert(&f.pool,f.ws,Some(&f.server.uri()),None,Some("chat"),
+        Some(&f.server.uri()),None,Some("fake-embed"),None).await?;
+    sqlx::query("UPDATE knowledge_bases SET context_level=2 WHERE id=$1").bind(f.kb).execute(&f.pool).await?;
+    let id=f.document_with_text("# Requirements\n\nResponse under 200ms.").await?;
+    super::process_document(&f.state,id).await?;
+    let payload:serde_json::Value=sqlx::query_scalar("SELECT payload FROM jobs WHERE kind='context_document' AND payload->>'document_id'=$1")
+        .bind(id.to_string()).fetch_one(&f.pool).await?;
+    crate::contextual::process(&f.state,&payload).await?;
+    let rows=kee_store::documents::chunks_full(&f.pool,id).await?;
+    let c=&rows[0];
+    assert!(!c.text.contains("orchardneedle"));
+    assert!(c.context_prefix.as_ref().unwrap().contains("orchardneedle"));
+    assert!(c.enhanced_vector);
+    assert_eq!(c.dimensions,Some(4));
+    let before=f.fake.arrivals().len();
+    let (a,b,used)=crate::retrieval::compare(&f.state,f.kb,f.ws,"orchardneedle").await?;
+    assert!(used);
+    assert_eq!(f.fake.arrivals().len(),before+1);
+    assert_eq!(a[0].bm25_rank,None);
+    assert_eq!(b[0].bm25_rank,Some(1));
+    assert_eq!(b[0].chunk.chunk.text,c.text);
+    assert_eq!(b[0].vector_rank,Some(1));
+    f.cleanup().await
+}
